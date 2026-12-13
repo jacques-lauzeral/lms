@@ -76,10 +76,11 @@ sudo yt-dlp -U
 ## État au 13/12/2026
 
 - Fonctionne : voix locale et IA, stations/presets, musique, podcasts (lister, détails, épisodes, lire,
-  rechercher, ajouter dans LMS), lecture des MP3 et M4A Radio France sur la Radio.
-- **Écrit et testé hors ligne, pas encore déployé** : espace YouTube (menu Radio + 7 outils) et retrait
-  de podcasts. Premier déploiement à faire : `scripts/deploy.sh all`, puis
-  `curl http://127.0.0.1:8765/yt/menu` sur le Pi, puis vérifier Favoris > YouTube sur la Radio et
-  exposer les 8 nouveaux scripts.
+  rechercher, ajouter dans LMS), lecture des MP3 et M4A Radio France sur la Radio, espace YouTube
+  (favori Radio créé, menu + 7 outils exposés à Assist, lecture audio vérifiée). L'audio YouTube est
+  transcodé en MP3 par `ffmpeg` (`/yt/audio`) : le flux DASH/AAC fragmenté renvoyé par yt-dlp n'est
+  pas décodé par la Squeezebox (symptôme : « 0 Kbps », pas de son).
+- Déployé et exposé à Assist, **pas encore testé par la voix** : retrait d'un podcast suivi
+  (`podcast_ne_plus_suivre`).
 - Idées en attente : Chromecast (intégration Google Cast faite ; Auvio/Arte live non réalisables,
   Arte replays possibles), plugin LMS Cast Bridge.
