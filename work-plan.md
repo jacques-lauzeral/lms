@@ -22,19 +22,21 @@ what already works today and the gaps/ideas below. This is the spec phase 2's de
 - [ ] Confirm by actual voice test the two rows marked ❓/⚠️ as "local phrase, to verify" (pause/mute)
 - [ ] Review with user, treat as frozen spec for phase 2
 
-## 2. Tool design (intent-level API)
+## 2. Tool design (intent-level API) — [~] proposal written, awaiting approval
 
-Design doc, proposed before any code: collapse ~20 narrow scripts into intent-level tools, add
-server-side cross-source resolution, `say` field, confirmation flow. **Needs explicit approval
-before implementation starts.**
+Design doc at `docs/tool-design.md`, proposed before any code: collapse ~20 narrow scripts into
+intent-level tools, add server-side cross-source resolution, `say` field, confirmation flow.
+**Needs explicit approval before implementation starts.**
 
-- [ ] Draft tool list and signatures: `play`, `find`, `whats_on`, `my_library`,
-      `follow`/`unfollow`, `recent` (adjust against scenarios from phase 1)
-- [ ] Define the resolver contract: best match + up to two alternatives + confidence, across
+- [x] Draft tool list and signatures: `play`, `find`, `my_library`, `follow`/`unfollow`, `recent`
+      (dropped `whats_on` — see doc; music browsing folded into `find`)
+- [x] Define the resolver contract: best match + up to two alternatives + confidence, across
       presets/library/podcasts/YouTube
-- [ ] Define the `say` field convention (every tool response carries a ready-made French sentence)
-- [ ] Define the two-step `confirm=true` pattern for destructive actions
-- [ ] Walk the scenarios from phase 1 against the design on paper, fix gaps
+- [x] Define the `say` field convention (every tool response carries a ready-made French sentence)
+- [x] Define the two-step `confirm=true` pattern for destructive actions
+- [x] Walk the scenarios from phase 1 against the design on paper, fix gaps (see "Scenario
+      coverage after this design" in the doc)
+- [ ] Resolve the 4 open decisions listed at the end of `docs/tool-design.md`
 - [ ] User approval
 
 ## 3. Conversational memory & room awareness
