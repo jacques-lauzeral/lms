@@ -1,67 +1,120 @@
-# CLAUDE.md — contexte du projet home-audio
+# CLAUDE.md — home-audio project context
 
-Lire aussi `docs/architecture.md` (architecture, ports, dépannage).
+Also read `docs/architecture.md` (architecture, ports, troubleshooting). That file is still in
+French and due for translation (see "Known conflicts with these guidelines" below).
 
-## Environnement
+## Language
 
-- **Pi** : Raspberry Pi 5, 4 Go, Debian 12 (Raspberry Pi OS 64 bits), IP fixe **192.168.0.241**,
-  utilisateur `jacques`, accès `ssh jacques@192.168.0.241` (clé ssh). `sudo` demande un mot de passe :
-  utiliser `ssh -t` pour les commandes avec sudo.
-- **PC de travail** : Ubuntu. Le dépôt vit ici ; on déploie avec `scripts/deploy.sh`.
-- **RAM du Pi limitée** (~2 Go libres) : pas de processus lourds sur le Pi, pas de navigateur laissé ouvert.
-- L'utilisateur écrit en français ou en anglais ; textes visibles par lui et par l'assistant vocal en **français**.
+- All project work is in English: code, comments, commit messages, docs, CLAUDE.md, README, and
+  our conversation.
+- The only French in the project is what the voice assistant actually says to the household, and
+  the French phrases it must understand (example utterances, `say` strings, TTS output).
 
-## Composants
+## UX first
 
-- **LMS** (Lyrion 9, paquet natif, `lyrionmusicserver.service`, :9000). Un seul serveur.
-  Lecteurs : **Radio** (Squeezebox Radio, cuisine, `00:04:20:26:b9:f1`), Salon, Cinéma, Salle à manger.
-  Bibliothèque : quelques dizaines d'albums. Les 4 stations « préprogrammées » sont les **presets**
-  de la Radio (`playerpref presets ?`), il n'y a pas de favoris LMS classiques.
-  Abonnements podcasts : `/var/lib/squeezeboxserver/prefs/plugin/podcast.prefs`.
-- **podrelay** (`~/podrelay/relay.py`, `podrelay.service`, :9080) : contourne le **426 Upgrade Required**
-  de Radio France. `/feed?url=` réécrit les épisodes en `/audio?url=`. Écoute sur `0.0.0.0` et publie
-  `192.168.0.241:9080`, car la Radio lit les **MP3 directement** (127.0.0.1 = la Radio elle-même) ;
-  les M4A sont transcodés par LMS.
-- **lms-tools** (`lms-tools/lms_tools.py`, bibliothèque standard Python uniquement, :8765) : API JSON
-  pour les scripts Home Assistant + menus OPML et audio YouTube pour la Radio. Seuls `/yt/audio`,
-  `/yt/menu.opml`, `/yt/show.opml` sont accessibles depuis le réseau local ; le reste est réservé au Pi.
-  État dans `/var/lib/lms-tools/` (DynamicUser systemd).
-- **Home Assistant** (Docker, `/opt/homeassistant/`, réseau hôte, :8123) + conteneurs Wyoming :
+- Users speak naturally, as to a person. They don't know programme names, technical terms, or how
+  the system is built. Not everyone in the household is an engineer.
+- The assistant must cope with vague, approximate, or incomplete requests; ask at most **one**
+  short clarifying question; and answer briefly in plain French with no jargon (never: feed, RSS,
+  preset, entity, LMS, player ID).
+- Every feature is specified as example utterances first (`tests/scenarios.md`), then designed,
+  then built. A feature is done when those utterances work by voice.
+
+## Way of working
+
+- Design before code for anything non-trivial: propose, user approves, then implement.
+- Offline tests for every tool behaviour; run them before every deploy.
+- Ask the user before any action that modifies LMS (podcasts, favourites, settings) or podrelay
+  outside an approved plan.
+- Commit after each working step, with a clear English message.
+
+## Environment
+
+- **Pi**: Raspberry Pi 5, 4 GB, Debian 12 (Raspberry Pi OS 64-bit), fixed IP **192.168.0.241**,
+  user `jacques`, access via `ssh jacques@192.168.0.241` (SSH key). `sudo` asks for a password:
+  use `ssh -t` for commands that need sudo.
+- **Work PC**: Ubuntu. The repo lives here; deploy with `scripts/deploy.sh`.
+- **Pi RAM is limited** (~2 GB free): no heavy processes on the Pi, no browser left open.
+- The user writes in French or English; text visible to the user and to the voice assistant is in
+  **French** (see "Language" above).
+
+## Components
+
+- **LMS** (Lyrion 9, native package, `lyrionmusicserver.service`, :9000). A single server.
+  Players: **Radio** (Squeezebox Radio, kitchen, `00:04:20:26:b9:f1`), Salon, Cinéma, Salle à
+  manger. Library: a few dozen albums. The 4 "preprogrammed" stations are the Radio's **presets**
+  (`playerpref presets ?`); there are no classic LMS favourites for them.
+  Podcast subscriptions: `/var/lib/squeezeboxserver/prefs/plugin/podcast.prefs`.
+- **podrelay** (`~/podrelay/relay.py`, `podrelay.service`, :9080): works around Radio France's
+  **426 Upgrade Required**. `/feed?url=` rewrites episodes to `/audio?url=`. Listens on `0.0.0.0`
+  and advertises `192.168.0.241:9080`, because the Radio reads **MP3 directly** (127.0.0.1 would
+  mean the Radio itself); M4A files are transcoded by LMS.
+- **lms-tools** (`lms-tools/lms_tools.py`, Python standard library only, :8765): JSON API for the
+  Home Assistant scripts, plus OPML menus and YouTube audio for the Radio. Only `/yt/audio`,
+  `/yt/menu.opml`, `/yt/show.opml` are reachable from the local network; everything else is
+  Pi-only. State lives in `/var/lib/lms-tools/` (systemd DynamicUser).
+- **Home Assistant** (Docker, `/opt/homeassistant/`, host network, :8123) + Wyoming containers:
   Speech-to-Phrase, Whisper (`base-int8`, fr), Piper (`fr_FR-siwis-medium`), openWakeWord.
-  Intégrations : Squeezebox (192.168.0.241), Wyoming ×4, Google Generative AI (offre gratuite,
-  assistant préféré), Radio Browser, Google Cast.
-  Outils de l'agent IA = scripts de `homeassistant/packages/lms_tools.yaml`, appelant lms-tools via
-  `rest_command.lms_tools`. **Chaque nouveau script doit être exposé à Assist** (à la main, dans l'UI).
-- **yt-dlp** et **Deno** dans `/usr/local/bin` (Deno est requis par yt-dlp pour YouTube).
+  Integrations: Squeezebox (192.168.0.241), Wyoming ×4, Google Generative AI (free tier, preferred
+  assistant), Radio Browser, Google Cast.
+  AI agent tools = scripts in `homeassistant/packages/lms_tools.yaml`, calling lms-tools via
+  `rest_command.lms_tools`. **Every new script must be exposed to Assist** (manually, in the UI).
+- **yt-dlp** and **Deno** in `/usr/local/bin` (Deno is required by yt-dlp for YouTube).
 
-## Décisions prises (ne pas défaire sans en parler)
+## Decisions made (don't undo without discussing)
 
-- LMS n'est jamais modifié directement par fichier : lms-tools passe par l'API JSON-RPC et, pour les
-  podcasts, par le **formulaire de réglages du plugin Podcasts** (en renvoyant tous les réglages actuels).
-  La suppression d'un podcast ne coche que la case dont la ligne contient l'adresse du flux ; en cas
-  d'ambiguïté, refuser.
-- Podcasts ajoutés par l'assistant = **dans LMS** (visibles sur la Radio). Flux Radio France toujours
-  enregistrés **via podrelay**. Recherche : Apple Podcasts, flux retrouvé via Apple, sinon fyyd, sinon la
-  page radiofrance.fr du podcast.
-- **YouTube = espace à part** (pas dans l'app Podcasts) mais avec la même ergonomie : entrées
-  (recherche/playlist/chaîne) dans `youtube.json`, favori LMS « YouTube » → menu OPML sur la Radio,
-  outils assistant symétriques des outils podcast, plus lecture immédiate.
-- Lecteur par défaut : **Radio**. Réponses courtes, sans HTML, en français.
-- Pas d'exposition de Home Assistant à Internet ; les apps mobiles n'ont pas d'URL externe.
+- LMS is never modified directly via file: lms-tools goes through the JSON-RPC API and, for
+  podcasts, through the **Podcasts plugin settings form** (resubmitting all current settings).
+  Removing a podcast only checks the "remove" box on the row whose text matches the feed address;
+  on any ambiguity, refuse.
+- Podcasts added by the assistant go **into LMS** (visible on the Radio). Radio France feeds are
+  always registered **via podrelay**. Search order: Apple Podcasts, feed found via Apple, else
+  fyyd, else the podcast's radiofrance.fr page.
+- **YouTube is a separate space** (not inside the Podcasts app) but with the same ergonomics:
+  entries (search/playlist/channel) in `youtube.json`, an LMS favourite "YouTube" → OPML menu on
+  the Radio, assistant tools symmetric to the podcast tools, plus immediate playback.
+- Default player: **Radio**. Short answers, no HTML, in French.
+- No exposing Home Assistant to the Internet; mobile apps have no external URL.
 
-## Règles de travail
+## Known conflicts with these guidelines (not yet resolved)
 
-- Lancer les tests (`python3 -m unittest discover -s tests -v`) avant tout déploiement ; ajouter un test
-  pour chaque comportement nouveau. Les tests simulent LMS, YouTube et les annuaires.
-- Référence : le **dépôt** pour lms-tools et `packages/lms_tools.yaml` ; le **Pi** pour podrelay, `compose.yaml`
-  et les automatisations (`scripts/pull-from-pi.sh` avant de les modifier). `--all` rapatrie aussi lms-tools,
-  pour comparer seulement.
-- Déployer avec `scripts/deploy.sh <composant>` ; il sauvegarde `podcast.prefs` et `relay.py`.
-- Vérifier sur le vrai système après déploiement (curl sur `127.0.0.1:8765`, journal
-  `journalctl -u lms-tools`, état du lecteur via JSON-RPC LMS, `/var/log/squeezeboxserver/server.log`).
-- Ne jamais committer `.env`, jetons ou clés.
+- **Language**: the whole codebase is currently French — code, docstrings, `README.md`,
+  `docs/architecture.md`, `podrelay/README*.md`, and all 20 Home Assistant script IDs/comments in
+  `homeassistant/packages/lms_tools.yaml` (e.g. `radio_lister_favoris`, `podcast_ne_plus_suivre`,
+  `youtube_lancer_episode`). Needs translation; renaming the exposed script entity IDs is a
+  Home-Assistant-visible change (they're exposed to Assist), so treat it as a change to propose
+  and get approved first, not a pure text edit.
+- **Tool design**: `lms_tools.yaml` currently exposes ~20 narrow CRUD-style tools (one per
+  list/play/add/remove action per domain) instead of the recommended handful of intent-level tools
+  (`play`, `find`, `whats_on`, `my_library`, `follow`/`unfollow`, `recent`). This mirrors the
+  system's internal structure rather than how people talk, and needs a redesign — to be proposed
+  before building.
+- **Server-side resolution**: `lms_tools.py` does fuzzy matching per domain (`closest(...)`) but
+  has no cross-source resolver, no confidence score, and no "up to two alternatives" shape; it
+  just returns a match or refuses on ambiguity.
+- **Ready-made French sentences**: tool responses are plain JSON/short text, not a `{"say": "..."}`
+  field generated by lms-tools; French phrasing currently lives in the Home Assistant script
+  templates, not centralized in the service.
+- **Confirmation flow**: destructive actions (e.g. `podcast_ne_plus_suivre` / `/podcasts/remove`)
+  refuse on ambiguity but have no two-step `confirm=true` pattern.
+- **Conversational memory / room awareness**: not implemented (no "last item per room", no
+  listening history, no per-room default player beyond the global default).
+- **`tests/scenarios.md`**: does not exist yet; tests are unit tests over HTTP routes, not
+  utterance-driven scenarios.
 
-## Commandes utiles (sur le Pi)
+## Working rules
+
+- Run the tests (`python3 -m unittest discover -s tests -v`) before every deploy; add a test for
+  each new behaviour. The tests simulate LMS, YouTube, and the directories.
+- Source of truth: the **repo** for lms-tools and `packages/lms_tools.yaml`; the **Pi** for
+  podrelay, `compose.yaml`, and the automations (`scripts/pull-from-pi.sh` before editing them).
+  `--all` also pulls lms-tools, for comparison only.
+- Deploy with `scripts/deploy.sh <component>`; it backs up `podcast.prefs` and `relay.py`.
+- Verify on the real system after deploying (curl on `127.0.0.1:8765`, `journalctl -u lms-tools`,
+  player state via LMS JSON-RPC, `/var/log/squeezeboxserver/server.log`).
+- Never commit `.env`, tokens, or keys.
+
+## Useful commands (on the Pi)
 
 ```bash
 curl -s http://127.0.0.1:8765/health
@@ -73,14 +126,14 @@ docker compose -f /opt/homeassistant/compose.yaml logs --tail 50 homeassistant
 sudo yt-dlp -U
 ```
 
-## État au 13/12/2026
+## State as of 2026-12-13
 
-- Fonctionne : voix locale et IA, stations/presets, musique, podcasts (lister, détails, épisodes, lire,
-  rechercher, ajouter dans LMS), lecture des MP3 et M4A Radio France sur la Radio, espace YouTube
-  (favori Radio créé, menu + 7 outils exposés à Assist, lecture audio vérifiée). L'audio YouTube est
-  transcodé en MP3 par `ffmpeg` (`/yt/audio`) : le flux DASH/AAC fragmenté renvoyé par yt-dlp n'est
-  pas décodé par la Squeezebox (symptôme : « 0 Kbps », pas de son).
-- Déployé et exposé à Assist, **pas encore testé par la voix** : retrait d'un podcast suivi
+- Working: local and AI voice, stations/presets, music, podcasts (list, details, episodes, play,
+  search, add to LMS), playback of Radio France MP3 and M4A on the Radio, YouTube space (Radio
+  favourite created, menu + 7 tools exposed to Assist, audio playback verified). YouTube audio is
+  transcoded to MP3 by `ffmpeg` (`/yt/audio`): the fragmented DASH/AAC stream returned by yt-dlp is
+  not decoded by the Squeezebox (symptom: "0 Kbps", no sound).
+- Deployed and exposed to Assist, **not yet tested by voice**: removing a followed podcast
   (`podcast_ne_plus_suivre`).
-- Idées en attente : Chromecast (intégration Google Cast faite ; Auvio/Arte live non réalisables,
-  Arte replays possibles), plugin LMS Cast Bridge.
+- Pending ideas: Chromecast (Google Cast integration done; Auvio/Arte live not feasible, Arte
+  replays possible), LMS Cast Bridge plugin.

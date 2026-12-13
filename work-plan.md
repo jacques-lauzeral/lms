@@ -1,0 +1,86 @@
+# Work plan — voice UX redesign
+
+Tracks the work agreed on 2026-12-13 to align the project with the guidelines in `CLAUDE.md`
+(English-only, UX-first, intent-level tools). See CLAUDE.md § "Known conflicts with these
+guidelines" for the gap analysis this plan addresses.
+
+Status legend: `[ ]` not started · `[~]` in progress · `[x]` done.
+
+## 1. Scenarios — [~] in progress
+
+Write `tests/scenarios.md`: example household utterances (French), grouped by domain, covering
+what already works today and the gaps/ideas below. This is the spec phase 2's design answers to.
+
+- [x] Local fixed-phrase utterances (Speech-to-Phrase, no AI)
+- [x] Radio / stations / presets utterances
+- [x] Music (albums, artists, genres) utterances
+- [x] Podcast utterances (list, details, episodes, play, search, add, remove)
+- [x] YouTube utterances (entries, episodes, play, search, immediate play, add/remove)
+- [x] Cross-cutting utterances the current design can't handle: vague requests ("quelque chose de
+      calme"), relative references ("la suivante", "remets ça"), unfollow confirmation, "qu'est-ce
+      que je n'ai pas encore écouté"
+- [ ] Confirm by actual voice test the two rows marked ❓/⚠️ as "local phrase, to verify" (pause/mute)
+- [ ] Review with user, treat as frozen spec for phase 2
+
+## 2. Tool design (intent-level API)
+
+Design doc, proposed before any code: collapse ~20 narrow scripts into intent-level tools, add
+server-side cross-source resolution, `say` field, confirmation flow. **Needs explicit approval
+before implementation starts.**
+
+- [ ] Draft tool list and signatures: `play`, `find`, `whats_on`, `my_library`,
+      `follow`/`unfollow`, `recent` (adjust against scenarios from phase 1)
+- [ ] Define the resolver contract: best match + up to two alternatives + confidence, across
+      presets/library/podcasts/YouTube
+- [ ] Define the `say` field convention (every tool response carries a ready-made French sentence)
+- [ ] Define the two-step `confirm=true` pattern for destructive actions
+- [ ] Walk the scenarios from phase 1 against the design on paper, fix gaps
+- [ ] User approval
+
+## 3. Conversational memory & room awareness
+
+Scope TBD at phase 2 design time — may fold into phase 2 or land as its own phase after the core
+tools exist.
+
+- [ ] Last item played/mentioned per room
+- [ ] Listening history ("ce que j'écoutais hier", "pas encore écouté")
+- [ ] Per-room default player (currently: single global default, the Radio)
+
+## 4. Implementation
+
+Depends on phase 2 approval.
+
+- [ ] Rewrite `lms-tools/lms_tools.py` routes to match the approved tool design
+- [ ] Rewrite `homeassistant/packages/lms_tools.yaml` scripts (new English tool/script IDs)
+- [ ] Re-expose new/changed scripts to Assist (manual, Home Assistant UI)
+- [ ] Update `tests/test_lms_tools.py` to match the new routes/behaviour
+- [ ] Run full test suite before deploy; deploy via `scripts/deploy.sh`
+- [ ] Verify on the real system (curl, `journalctl -u lms-tools`, LMS JSON-RPC player state)
+
+## 5. Translation to English
+
+Mechanical pass, partly folded into phase 4 (anything rewritten there is written in English
+directly).
+
+- [ ] `lms-tools/lms_tools.py` comments/docstrings not already rewritten in phase 4
+- [ ] `README.md`
+- [ ] `docs/architecture.md`
+- [ ] `podrelay/README.md`, `podrelay/README-workaround.md`
+- [ ] `homeassistant/automations-voix.yaml` (rename/translate if not superseded by phase 4)
+
+## 6. Scenario-driven regression testing
+
+Follow-up once phases 1–4 land.
+
+- [ ] Script that sends the French phrases from `tests/scenarios.md` to Home Assistant's
+      conversation API
+- [ ] Record which tool(s) got called and what was said back
+- [ ] Flag regressions when a tool-description or prompt change is made
+
+## Notes
+
+- Phase order is 1 → 2 → (3 ‖ 4-prep) → 4 → 5 → 6, but 5 can run opportunistically in parallel
+  wherever it doesn't touch files phase 4 is about to rewrite anyway (no point translating a
+  script ID that's about to be replaced).
+- Any action that modifies LMS, podrelay, or exposed Home Assistant config outside this approved
+  plan still requires asking first, per CLAUDE.md.

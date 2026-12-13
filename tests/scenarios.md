@@ -1,0 +1,95 @@
+# Voice scenarios
+
+Example household utterances (French — what the assistant must actually understand) with the
+behaviour expected today and the gaps the redesign (`work-plan.md` phase 2) needs to close. This
+file is the spec: a feature is done when its utterances work by voice, and the phase 2 tool
+design is walked against every scenario here before implementation starts.
+
+Status legend:
+- ✅ works today, cleanly
+- ⚠️ works today but awkward/fragile (see note)
+- ❌ doesn't work today (gap, to be closed by the redesign)
+
+Each scenario: utterance → expected short French answer → status/note.
+
+## Local fixed phrases (Speech-to-Phrase, no AI)
+
+These bypass lms-tools entirely; listed for completeness since they're part of the voice surface.
+
+| Utterance | Expected answer | Status |
+|---|---|---|
+| « Relance la radio » / « Remets la radio » | *(plays)* « C'est reparti » | ✅ |
+| « Qu'est-ce qui passe sur la radio ? » | « Sur la radio : *titre*, *artiste*. » | ✅ |
+| « Mets en pause » / « Coupe le son » | — | ❓ to verify — likely a Home Assistant built-in media_player intent, not lms-tools; not yet confirmed by voice |
+
+## Stations / presets
+
+| Utterance | Expected answer | Status |
+|---|---|---|
+| « Quelles radios est-ce qu'on a ? » | Short list of preset/favourite names | ✅ |
+| « Mets France Inter » | « Je mets France Inter. » *(plays on Radio)* | ✅ |
+| « Mets France Inter dans le salon » | « Je mets France Inter dans le salon. » | ✅ |
+| « Mets FIP » (name said slightly off, e.g. « fipe ») | plays the closest match | ✅ — fuzzy match tolerates accents/case/typos |
+| « Mets une radio » (no name at all) | should ask which one | ❌ — current tool requires a station name; no "ask one clarifying question" fallback |
+
+## Music
+
+| Utterance | Expected answer | Status |
+|---|---|---|
+| « Quels albums de Beethoven on a ? » | Short album list | ✅ |
+| « Quels compositeurs on a ? » | Short list | ✅ |
+| « Joue l'album Kind of Blue » | « Je mets Kind of Blue. » | ✅ |
+| « Joue Kind of Blue de Miles Davis » (disambiguation by artist) | plays the right one | ✅ |
+| « Joue un album de jazz » (genre only, no title) | should pick/suggest one | ❌ — `music/play` requires an album title; no "pick something from this genre" path |
+| « Joue quelque chose de calme » (mood, no genre/title) | should pick/suggest something, or ask | ❌ — no mood/tag data at all; needs a product decision, not just a tool fix |
+
+## Podcasts
+
+| Utterance | Expected answer | Status |
+|---|---|---|
+| « Quels podcasts je suis ? » | Short list | ✅ |
+| « Donne-moi les derniers épisodes de la Terre au carré » | Numbered short list | ✅ |
+| « Lance le dernier épisode d'Avec philosophie » | « Je mets *titre* d'Avec philosophie. » | ✅ |
+| « Il y a un épisode sur Nietzsche dans Avec philosophie ? » | Finds and names the matching episode(s) | ❌ — only plays by exact/approximate title or number, no search over episode titles/descriptions within a show |
+| « Est-ce qu'il y a un épisode sur Nietzsche dans un des podcasts que je suis ? » | Searches across all followed shows | ❌ — no cross-show search at all today (this is exactly the `find` intent from the redesign) |
+| « Cherche un podcast sur l'histoire de France » | Numbered list of matches | ✅ |
+| « Abonne-moi au premier » (right after a search) | « Je t'abonne à *nom*. » | ✅ — relies on server-side "last search" state, which already works, but is a single global slot (not per-room/per-user) |
+| « Abonne-moi à ce podcast » (referring to something just *played*, not searched) | should resolve "that one" | ❌ — no "last thing played/mentioned" memory, only "last search results" |
+| « Je ne veux plus suivre la Terre au carré » | Should ask confirmation, then act on a yes | ⚠️ — tool description tells the model to confirm first, but it's a soft instruction, not an enforced two-step `confirm=true`; nothing stops a model from skipping the question |
+| « Qu'est-ce que je n'ai pas encore écouté ? » | List of unheard episodes across followed shows | ❌ — no listening history (`my_library` / `recent` gap) |
+| « Il y a du nouveau sur mes podcasts ? » | List of new episodes since last check | ❌ — same gap |
+
+## YouTube
+
+| Utterance | Expected answer | Status |
+|---|---|---|
+| « Qu'est-ce qu'on a sur YouTube ? » | Short list of entries | ✅ |
+| « Donne les épisodes d'Énigmes et aventures » | Numbered short list | ✅ |
+| « Lance le dernier épisode d'Énigmes et aventures » | « Je mets *titre*. » | ✅ |
+| « Lance l'épisode Flic-Flac » | plays that episode | ✅ |
+| « Cherche sur YouTube une vidéo sur les trous noirs » | Numbered list of matches | ✅ |
+| « Joue tout de suite la vidéo sur les trous noirs » | plays the first match immediately, without saving it | ✅ |
+| « Ajoute la chaîne de [X] à mes émissions YouTube » | « C'est ajouté. » | ✅ |
+| « Enlève Énigmes et aventures de mes émissions » | Should ask confirmation, then act | ⚠️ — same soft-confirmation gap as podcasts |
+
+## Cross-cutting (context, memory, rooms)
+
+| Utterance | Expected answer | Status |
+|---|---|---|
+| « Remets ça » (repeat the last thing played in this room) | replays it | ❌ — no per-room "last played" memory |
+| « La suivante » (next episode/track after what's playing) | plays the next one | ❌ — no notion of "next" relative to current context |
+| « Mets France Inter ici » from a future kitchen satellite with no explicit room named | plays on that room's player | ❌ — no room-to-player mapping yet; today there's one global default player (the Radio) and an explicit `lecteur` field |
+| « Qu'est-ce que j'écoutais hier soir ? » | Names the item and where | ❌ — no listening history at all |
+
+## Notes for phase 2 design
+
+- Everything marked ✅ today is implemented as one of the ~20 narrow scripts in
+  `homeassistant/packages/lms_tools.yaml`; the redesign must keep all of it working under the new
+  intent-level tools — this file is the regression check for that.
+- The ❌ rows are exactly the gaps CLAUDE.md's "Known conflicts" section calls out: cross-source
+  `find`, `say`-driven disambiguation with one clarifying question, hard two-step confirmation,
+  conversational memory, and room awareness. "Mood"-based requests (« quelque chose de calme »)
+  are a separate product question — there's no mood/tag metadata anywhere — and should be
+  explicitly scoped in or out during phase 2 rather than assumed.
+- The two ❓/⚠️ local-phrase rows should be confirmed by an actual voice test before phase 2 design,
+  so the design doesn't accidentally duplicate something Home Assistant already handles natively.
