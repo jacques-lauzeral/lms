@@ -1,0 +1,30 @@
+# Exemples d'automatisations vocales (créées dans l'interface : Automatisations > Modifier en YAML).
+# Référence seulement : la version active vit dans /opt/homeassistant/ha-config/automations.yaml.
+
+- alias: Voix - relance radio
+  triggers:
+    - trigger: conversation
+      command:
+        - "relance [la] radio"
+        - "mets [la] radio en lecture"
+        - "remets [la] radio"
+  actions:
+    - action: media_player.media_play
+      target:
+        entity_id: media_player.radio
+    - set_conversation_response: "C'est reparti"
+  mode: single
+
+- alias: Voix - programme en cours radio
+  triggers:
+    - trigger: conversation
+      command:
+        - "quel est le programme en cours sur [la] radio"
+        - "qu'est-ce qui passe sur [la] radio"
+  actions:
+    - set_conversation_response: >
+        {% set t = state_attr('media_player.radio', 'media_title') %}
+        {% set a = state_attr('media_player.radio', 'media_artist') %}
+        {% if t %}Sur la radio : {{ t }}{% if a %}, {{ a }}{% endif %}.
+        {% else %}La radio ne joue rien pour l'instant.{% endif %}
+  mode: single

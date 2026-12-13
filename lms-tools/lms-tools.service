@@ -1,0 +1,20 @@
+[Unit]
+Description=lms-tools : outils LMS pour l'assistant Home Assistant
+After=network-online.target lyrionmusicserver.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/lms-tools/lms_tools.py
+DynamicUser=yes
+StateDirectory=lms-tools
+Environment=DEFAULT_PLAYER=Radio
+# Réseau local : seuls /yt/feed et /yt/audio y sont accessibles (le reste reste réservé au Pi)
+Environment=LISTEN=0.0.0.0
+Environment=PUBLIC_HOST=192.168.0.241
+Environment=PODCAST_COUNTRY=FR
+# Relais podrelay pour les épisodes Radio France (erreur 426), à adapter :
+#Environment=PODRELAY_TEMPLATE=http://127.0.0.1:PORT/CHEMIN?url={url_q}
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

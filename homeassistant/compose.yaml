@@ -1,0 +1,76 @@
+# /opt/homeassistant/compose.yaml
+# Home Assistant Container + local voice (Wyoming) on Raspberry Pi 5, alongside LMS.
+# LMS keeps running natively on 9000/9090/3483 — nothing here binds those ports.
+#
+# Bring up in two stages:
+#   1) docker compose up -d homeassistant          -> onboard at http://<pi>:8123, create a long-lived token
+#   2) put the token in .env (HASS_TOKEN=...), then: docker compose up -d
+
+x-common: &common
+  restart: unless-stopped
+  environment:
+    - TZ=Europe/Brussels
+  logging:                     # keep SD-card writes small
+    driver: json-file
+    options: { max-size: "5m", max-file: "2" }
+
+services:
+  homeassistant:
+    <<: *common
+    container_name: homeassistant
+    image: ghcr.io/home-assistant/home-assistant:stable
+    network_mode: host         # needed for discovery (mDNS, Squeezebox/LMS, ESPHome satellites)
+    volumes:
+      - ./ha-config:/config
+      - /etc/localtime:/etc/localtime:ro
+      - /run/dbus:/run/dbus:ro # Bluetooth (optional, harmless if unused)
+
+  # Speech-to-text, fast and limited to Home Assistant commands (trained on your entities/areas)
+  speech-to-phrase:
+    <<: *common
+    container_name: speech-to-phrase
+    image: rhasspy/wyoming-speech-to-phrase:latest
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: >
+      --hass-websocket-uri ws://host.docker.internal:8123/api/websocket
+      --hass-token ${HASS_TOKEN}
+      --retrain-on-start
+    volumes:
+      - ./speech-to-phrase/models:/models
+      - ./speech-to-phrase/train:/train
+    ports:
+      - "127.0.0.1:10301:10300"
+
+  # Speech-to-text, free-form fallback (slower on a Pi; keep the model small)
+  whisper:
+    <<: *common
+    container_name: whisper
+    image: rhasspy/wyoming-whisper:latest
+    command: --model base-int8 --language fr
+    volumes:
+      - ./whisper:/data
+    ports:
+      - "127.0.0.1:10300:10300"
+
+  # Text-to-speech
+  piper:
+    <<: *common
+    container_name: piper
+    image: rhasspy/wyoming-piper:latest
+    command: --voice fr_FR-siwis-medium
+    volumes:
+      - ./piper:/data
+    ports:
+      - "127.0.0.1:10200:10200"
+
+  # Wake word
+  openwakeword:
+    <<: *common
+    container_name: openwakeword
+    image: rhasspy/wyoming-openwakeword:latest
+    command: --preload-model ok_nabu --custom-model-dir /custom
+    volumes:
+      - ./openwakeword:/custom
+    ports:
+      - "127.0.0.1:10400:10400"

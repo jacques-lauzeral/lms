@@ -1,0 +1,15 @@
+# Secrets : jamais dans le dépôt
+.env
+homeassistant/.env
+*.token
+secrets.yaml
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Divers
+*.bak
+*.tmp
+.DS_Store
