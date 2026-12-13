@@ -1,16 +1,8 @@
-# /opt/homeassistant/compose.yaml
-# Home Assistant Container + local voice (Wyoming) on Raspberry Pi 5, alongside LMS.
-# LMS keeps running natively on 9000/9090/3483 — nothing here binds those ports.
-#
-# Bring up in two stages:
-#   1) docker compose up -d homeassistant          -> onboard at http://<pi>:8123, create a long-lived token
-#   2) put the token in .env (HASS_TOKEN=...), then: docker compose up -d
-
 x-common: &common
   restart: unless-stopped
   environment:
     - TZ=Europe/Brussels
-  logging:                     # keep SD-card writes small
+  logging:
     driver: json-file
     options: { max-size: "5m", max-file: "2" }
 
@@ -19,13 +11,12 @@ services:
     <<: *common
     container_name: homeassistant
     image: ghcr.io/home-assistant/home-assistant:stable
-    network_mode: host         # needed for discovery (mDNS, Squeezebox/LMS, ESPHome satellites)
+    network_mode: host
     volumes:
       - ./ha-config:/config
       - /etc/localtime:/etc/localtime:ro
-      - /run/dbus:/run/dbus:ro # Bluetooth (optional, harmless if unused)
+      - /run/dbus:/run/dbus:ro
 
-  # Speech-to-text, fast and limited to Home Assistant commands (trained on your entities/areas)
   speech-to-phrase:
     <<: *common
     container_name: speech-to-phrase
@@ -42,7 +33,6 @@ services:
     ports:
       - "127.0.0.1:10301:10300"
 
-  # Speech-to-text, free-form fallback (slower on a Pi; keep the model small)
   whisper:
     <<: *common
     container_name: whisper
@@ -53,7 +43,6 @@ services:
     ports:
       - "127.0.0.1:10300:10300"
 
-  # Text-to-speech
   piper:
     <<: *common
     container_name: piper
@@ -64,7 +53,6 @@ services:
     ports:
       - "127.0.0.1:10200:10200"
 
-  # Wake word
   openwakeword:
     <<: *common
     container_name: openwakeword
