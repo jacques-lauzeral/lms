@@ -58,6 +58,7 @@ These bypass lms-tools entirely; listed for completeness since they're part of t
 | « Je ne veux plus suivre la Terre au carré » | Should ask confirmation, then act on a yes | ⚠️ — tool description tells the model to confirm first, but it's a soft instruction, not an enforced two-step `confirm=true`; nothing stops a model from skipping the question |
 | « Qu'est-ce que je n'ai pas encore écouté ? » | List of unheard episodes across followed shows | ❌ — no listening history (`my_library` / `recent` gap) |
 | « Il y a du nouveau sur mes podcasts ? » | List of new episodes since last check | ❌ — same gap |
+| « Ça ne ressemble pas à un épisode d'Avec philosophie » (flagging a cross-promo item spliced into the RSS feed, e.g. a `<link>` that isn't a subpath of the channel's) | Assistant offers to filter that show's episode list to true subpaths going forward, and remembers the choice | ❌ — observed on "Avec philosophie"; needs a per-show `strict_links` override (phase 3) plus knowing which show "that" refers to |
 
 ## YouTube
 

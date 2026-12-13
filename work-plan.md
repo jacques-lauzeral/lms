@@ -47,6 +47,14 @@ tools exist.
 - [ ] Last item played/mentioned per room
 - [ ] Listening history ("ce que j'écoutais hier", "pas encore écouté")
 - [ ] Per-room default player (currently: single global default, the Radio)
+- [ ] Per-show podcast feed-quality override: let the household flag "ça ne ressemble pas à un
+      épisode de cette émission" (e.g. Radio France cross-promo items spliced into a feed, whose
+      `<link>` isn't a subpath of the channel's `<link>`, as observed on "Avec philosophie"),
+      turning on a persisted per-show `strict_links` filter going forward. Mirrors the per-show
+      `filter` field already used for YouTube entries in `youtube.json`. Needs: the assistant
+      knowing which show "that" refers to (conversational context, see above), and a small write
+      path in lms-tools to toggle the flag — likely piggybacking on `follow` (update-if-already-
+      followed) rather than a new tool.
 
 ## 4. Implementation — [~] deployed and exposed, scenario walkthrough still open
 
