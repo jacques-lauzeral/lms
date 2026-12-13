@@ -14,7 +14,7 @@ rest_command:
 
 script:
   lms_play:
-    alias: "Play anything"
+    alias: "LMS - Play anything"
     description: >-
       Plays a station, a music album, a podcast or YouTube episode, or — if nothing matches —
       an immediate YouTube search, on a player. Use this for any "play X" request, whatever the
@@ -49,7 +49,7 @@ script:
         response_variable: out
 
   lms_find:
-    alias: "Find / browse"
+    alias: "LMS - Find / browse"
     description: >-
       Searches or lists things: stations, music library (albums/artists/composers/genres),
       episodes within followed podcasts and YouTube shows (including searching by topic, e.g.
@@ -86,7 +86,7 @@ script:
       - *ret_stop
 
   lms_my_library:
-    alias: "My podcasts and YouTube shows"
+    alias: "LMS - My podcasts and YouTube shows"
     description: >-
       What the household follows: the list of followed podcasts/YouTube shows (what=followed,
       default), new episodes since the last check (what=new), or episodes not yet listened to
@@ -112,7 +112,7 @@ script:
       - *ret_stop
 
   lms_follow:
-    alias: "Follow a podcast or YouTube show"
+    alias: "LMS - Follow a podcast or YouTube show"
     description: >-
       Subscribes to a podcast (by number/name from the last internet search, or a direct RSS
       address) or a YouTube show (by name, with source = a search phrase, playlist, or channel
@@ -143,7 +143,7 @@ script:
       - *ret_stop
 
   lms_unfollow:
-    alias: "Unfollow a podcast or YouTube show"
+    alias: "LMS - Unfollow a podcast or YouTube show"
     description: >-
       Unsubscribes from a followed podcast or YouTube show. ALWAYS call this first without
       confirm (or confirm=false): it will resolve the target and return a question in "say" —
@@ -176,7 +176,7 @@ script:
       - *ret_stop
 
   lms_recent:
-    alias: "What was played recently"
+    alias: "LMS - What was played recently"
     description: "What was played recently, where, and roughly when. Optionally filtered by player."
     mode: parallel
     fields:
