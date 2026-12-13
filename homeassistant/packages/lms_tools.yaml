@@ -1,7 +1,10 @@
-# Déployé dans /opt/homeassistant/ha-config/packages/lms_tools.yaml
-# Outils de l'assistant IA pour LMS : radios favorites, musique, podcasts.
-# Nécessite le service lms-tools sur le Pi (127.0.0.1:8765).
-# Après chargement : exposer les scripts à Assist (Paramètres > Assistants vocaux > Exposer).
+# Deployed to /opt/homeassistant/ha-config/packages/lms_tools.yaml
+# AI assistant tools for LMS: play/find/follow anything (radio, music, podcasts, YouTube).
+# Requires the lms-tools service on the Pi (127.0.0.1:8765).
+# After loading: expose the scripts to Assist (Settings > Voice assistants > Expose).
+#
+# Every lms-tools response carries a "say" field (ready-made French sentence) — scripts just
+# echo it back as the conversation response; phrasing lives in lms-tools, not here.
 
 rest_command:
   lms_tools:
@@ -10,17 +13,33 @@ rest_command:
     timeout: 120
 
 script:
-  # ------------------------------------------------------------ radios
-  radio_lister_favoris:
-    alias: "Radio - lister les stations favorites"
+  play:
+    alias: "Play anything"
     description: >-
-      Renvoie la liste des stations de radio préprogrammées (favoris LMS).
-      À utiliser quand on demande quelles radios ou stations sont disponibles.
+      Plays a station, a music album, a podcast or YouTube episode, or — if nothing matches —
+      an immediate YouTube search, on a player. Use this for any "play X" request, whatever the
+      source: station name, album/artist, podcast or YouTube show name, YouTube link, or a free
+      search phrase. If the answer says "ask" is true, read "say" back to the user as a question
+      instead of assuming — do not call play again until they've answered.
     mode: parallel
+    fields:
+      what:
+        description: "What to play: a station, album, artist, podcast/YouTube show name, a YouTube link, or a search phrase."
+        required: true
+        selector:
+          text:
+      episode:
+        description: "For a podcast/YouTube show: episode number (1 = most recent) or title. Optional."
+        selector:
+          text:
+      player:
+        description: "Player: Radio, Salon, Cinéma or Salle à manger. Optional, defaults to Radio."
+        selector:
+          text:
     sequence:
       - action: rest_command.lms_tools
         data:
-          path: favorites
+          path: "play?{{ {'what': what, 'episode': episode | default(''), 'player': player | default('')} | urlencode }}"
         response_variable: r
       - &ret_vars
         variables:
@@ -29,302 +48,144 @@ script:
         stop: "ok"
         response_variable: out
 
-  radio_lancer_favori:
-    alias: "Radio - lancer une station favorite"
+  find:
+    alias: "Find / browse"
     description: >-
-      Lance l'écoute d'une station de radio préprogrammée (favori LMS) sur un lecteur.
-      Sans lecteur précisé, joue sur la Radio de la cuisine.
+      Searches or lists things: stations, music library (albums/artists/composers/genres),
+      episodes within followed podcasts and YouTube shows (including searching by topic, e.g.
+      "is there an episode about X"), or the internet (podcast directories + YouTube). scope
+      picks where to look; leave it unset ("auto") when the domain isn't obvious from the request.
     mode: parallel
     fields:
-      station:
-        description: "Nom de la station, ex. France Inter, FIP."
-        required: true
+      query:
+        description: "What to search for, or a filter (artist/composer/genre/topic). Optional for plain listings."
         selector:
           text:
-      lecteur:
-        description: "Lecteur : Radio, Salon, Cinéma ou Salle à manger. Optionnel."
+      scope:
+        description: "Where to look."
         selector:
-          text:
-    sequence:
-      - action: rest_command.lms_tools
-        data:
-          path: "favorites/play?{{ {'name': station, 'player': lecteur | default('')} | urlencode }}"
-        response_variable: r
-      - *ret_vars
-      - *ret_stop
-
-  # ------------------------------------------------------------ musique
-  musique_lister_albums:
-    alias: "Musique - lister les albums"
-    description: >-
-      Liste les albums de la bibliothèque musicale, tous ou filtrés par interprète,
-      par compositeur, par genre ou par mot du titre. Tous les filtres sont optionnels.
-    mode: parallel
-    fields:
-      interprete:
-        description: "Nom de l'interprète ou du groupe. Optionnel."
+          select:
+            options: ["auto", "stations", "music", "followed", "internet"]
+      kind:
+        description: "Only used when scope=music: albums (default), artists, composers, or genres."
         selector:
-          text:
-      compositeur:
-        description: "Nom du compositeur. Optionnel."
-        selector:
-          text:
-      genre:
-        description: "Genre musical, ex. Jazz, Classique. Optionnel."
-        selector:
-          text:
-      recherche:
-        description: "Mot contenu dans le titre de l'album. Optionnel."
+          select:
+            options: ["albums", "artists", "composers", "genres"]
+      show:
+        description: "Only used when scope=followed: restrict to one followed podcast/YouTube show, e.g. to list its latest episodes."
         selector:
           text:
     sequence:
       - action: rest_command.lms_tools
         data:
           path: >-
-            music/albums?{{ {'artist': interprete | default(''), 'composer': compositeur | default(''),
-            'genre': genre | default(''), 'q': recherche | default('')} | urlencode }}
+            find?{{ {'query': query | default(''), 'scope': scope | default('auto'),
+            'kind': kind | default(''), 'show': show | default('')} | urlencode }}
         response_variable: r
       - *ret_vars
       - *ret_stop
 
-  musique_lister_artistes:
-    alias: "Musique - lister les artistes"
+  my_library:
+    alias: "My podcasts and YouTube shows"
     description: >-
-      Liste les artistes (interprètes) de la bibliothèque musicale,
-      ou seulement les compositeurs si role vaut compositeur.
+      What the household follows: the list of followed podcasts/YouTube shows (what=followed,
+      default), new episodes since the last check (what=new), or episodes not yet listened to
+      (what=unheard).
     mode: parallel
     fields:
-      role:
-        description: "Mettre « compositeur » pour ne lister que les compositeurs. Optionnel."
+      what:
+        description: "followed (default), new, or unheard."
         selector:
-          text:
+          select:
+            options: ["followed", "new", "unheard"]
+      kind:
+        description: "all (default), podcast, or youtube."
+        selector:
+          select:
+            options: ["all", "podcast", "youtube"]
     sequence:
       - action: rest_command.lms_tools
         data:
-          path: "music/artists?{{ {'role': role | default('')} | urlencode }}"
+          path: "my_library?{{ {'what': what | default('followed'), 'kind': kind | default('all')} | urlencode }}"
         response_variable: r
       - *ret_vars
       - *ret_stop
 
-  musique_lister_genres:
-    alias: "Musique - lister les genres"
-    description: "Liste les genres musicaux présents dans la bibliothèque."
-    mode: parallel
-    sequence:
-      - action: rest_command.lms_tools
-        data:
-          path: music/genres
-        response_variable: r
-      - *ret_vars
-      - *ret_stop
-
-  musique_lancer_album:
-    alias: "Musique - lancer un album"
+  follow:
+    alias: "Follow a podcast or YouTube show"
     description: >-
-      Lance l'écoute d'un album de la bibliothèque sur un lecteur.
-      Sans lecteur précisé, joue sur la Radio de la cuisine.
-    mode: parallel
-    fields:
-      album:
-        description: "Titre de l'album."
-        required: true
-        selector:
-          text:
-      interprete:
-        description: "Interprète, pour départager deux albums au titre proche. Optionnel."
-        selector:
-          text:
-      lecteur:
-        description: "Lecteur : Radio, Salon, Cinéma ou Salle à manger. Optionnel."
-        selector:
-          text:
-    sequence:
-      - action: rest_command.lms_tools
-        data:
-          path: >-
-            music/play?{{ {'album': album, 'artist': interprete | default(''),
-            'player': lecteur | default('')} | urlencode }}
-        response_variable: r
-      - *ret_vars
-      - *ret_stop
-
-  # ------------------------------------------------------------ podcasts
-  podcast_lister_suivis:
-    alias: "Podcast - lister les podcasts suivis"
-    description: "Liste les podcasts enregistrés (suivis)."
-    mode: parallel
-    sequence:
-      - action: rest_command.lms_tools
-        data:
-          path: podcasts
-        response_variable: r
-      - *ret_vars
-      - *ret_stop
-
-  podcast_derniers_episodes:
-    alias: "Podcast - derniers épisodes"
-    description: >-
-      Liste les derniers épisodes d'un podcast suivi, du plus récent au plus ancien,
-      numérotés à partir de 1.
-    mode: parallel
-    fields:
-      podcast:
-        description: "Nom du podcast suivi."
-        required: true
-        selector:
-          text:
-      nombre:
-        description: "Nombre d'épisodes à lister (5 par défaut, 20 maximum). Optionnel."
-        selector:
-          number:
-            min: 1
-            max: 20
-    sequence:
-      - action: rest_command.lms_tools
-        data:
-          path: "podcasts/episodes?{{ {'podcast': podcast, 'limit': nombre | default(5)} | urlencode }}"
-        response_variable: r
-      - *ret_vars
-      - *ret_stop
-
-  podcast_lancer_episode:
-    alias: "Podcast - lancer un épisode"
-    description: >-
-      Lance l'écoute d'un épisode d'un podcast suivi. episode = numéro (1 = le plus récent)
-      ou titre de l'épisode. Sans lecteur précisé, joue sur la Radio de la cuisine.
-    mode: parallel
-    fields:
-      podcast:
-        description: "Nom du podcast suivi."
-        required: true
-        selector:
-          text:
-      episode:
-        description: "Numéro (1 = dernier épisode) ou titre. 1 par défaut."
-        selector:
-          text:
-      lecteur:
-        description: "Lecteur : Radio, Salon, Cinéma ou Salle à manger. Optionnel."
-        selector:
-          text:
-    sequence:
-      - action: rest_command.lms_tools
-        data:
-          path: >-
-            podcasts/play?{{ {'podcast': podcast, 'episode': episode | default('1') | string,
-            'player': lecteur | default('')} | urlencode }}
-        response_variable: r
-      - *ret_vars
-      - *ret_stop
-
-  podcast_rechercher:
-    alias: "Podcast - rechercher sur Internet"
-    description: >-
-      Recherche des podcasts sur Internet (Radio France et tous les autres éditeurs).
-      Renvoie une liste numérotée ; utiliser le numéro pour ajouter un podcast.
-    mode: parallel
-    fields:
-      recherche:
-        description: "Nom du podcast, de l'émission ou de l'éditeur."
-        required: true
-        selector:
-          text:
-    sequence:
-      - action: rest_command.lms_tools
-        data:
-          path: "podcasts/search?{{ {'q': recherche} | urlencode }}"
-        response_variable: r
-      - *ret_vars
-      - *ret_stop
-
-  podcast_ajouter:
-    alias: "Podcast - ajouter aux podcasts suivis"
-    description: >-
-      Ajoute un podcast à la liste des podcasts suivis. choix = numéro (ou nom) d'un résultat
-      de la dernière recherche, ou adresse complète d'un flux RSS (https://...).
-    mode: parallel
-    fields:
-      choix:
-        description: "Numéro ou nom dans les résultats de la dernière recherche, ou adresse du flux RSS."
-        required: true
-        selector:
-          text:
-    sequence:
-      - action: rest_command.lms_tools
-        data:
-          path: "podcasts/add?{{ {'n': choix | string} | urlencode }}"
-        response_variable: r
-      - *ret_vars
-      - *ret_stop
-
-  podcast_details:
-    alias: "Podcast - détails d'un podcast"
-    description: >-
-      Donne les détails d'un podcast : description, auteur, nombre d'épisodes et résumé
-      des derniers épisodes. Marche pour un podcast suivi (par son nom) ou pour un résultat
-      de la dernière recherche (par son numéro ou son nom), sans avoir besoin de l'ajouter.
-    mode: parallel
-    fields:
-      podcast:
-        description: "Nom du podcast, ou numéro dans les résultats de la dernière recherche."
-        required: true
-        selector:
-          text:
-    sequence:
-      - action: rest_command.lms_tools
-        data:
-          path: "podcasts/info?{{ {'podcast': podcast | string} | urlencode }}"
-        response_variable: r
-      - *ret_vars
-      - *ret_stop
-
-  podcast_ne_plus_suivre:
-    alias: "Podcast - ne plus suivre un podcast"
-    description: >-
-      Retire un podcast de la liste des podcasts suivis (il disparaît aussi de la Radio).
-      Demander confirmation avant de l'utiliser.
+      Subscribes to a podcast (by number/name from the last internet search, or a direct RSS
+      address) or a YouTube show (by name, with source = a search phrase, playlist, or channel
+      link). Leave kind unset to let it guess from context; set it explicitly if ambiguous.
     mode: single
     fields:
-      podcast:
-        description: "Nom du podcast suivi à retirer."
+      what:
+        description: "Podcast: number/name from the last search, or an RSS address. YouTube: the name to give this entry."
         required: true
+        selector:
+          text:
+      kind:
+        description: "podcast or youtube. Optional — guessed from context if unset."
+        selector:
+          select:
+            options: ["podcast", "youtube"]
+      source:
+        description: "YouTube only: search phrase, playlist, or channel link, if different from \"what\". Optional."
         selector:
           text:
     sequence:
       - action: rest_command.lms_tools
         data:
-          path: "podcasts/remove?{{ {'podcast': podcast} | urlencode }}"
+          path: >-
+            follow?{{ {'what': what, 'kind': kind | default(''), 'source': source | default('')} | urlencode }}
         response_variable: r
       - *ret_vars
       - *ret_stop
 
-  # ------------------------------------------------------------ YouTube
-  youtube_lister_entrees:
-    alias: "YouTube - lister les entrées"
+  unfollow:
+    alias: "Unfollow a podcast or YouTube show"
     description: >-
-      Liste les entrées YouTube enregistrées (émissions suivies : recherche, playlist ou chaîne).
-      Sur la Radio, elles sont dans Favoris > YouTube.
-    mode: parallel
+      Unsubscribes from a followed podcast or YouTube show. ALWAYS call this first without
+      confirm (or confirm=false): it will resolve the target and return a question in "say" —
+      read it back and wait for a yes. Only call it again with confirm=true after the user
+      confirms; never set confirm=true on the first call.
+    mode: single
+    fields:
+      what:
+        description: "Name of the followed podcast or YouTube show to remove."
+        required: true
+        selector:
+          text:
+      kind:
+        description: "podcast or youtube. Optional — guessed from context if unset."
+        selector:
+          select:
+            options: ["podcast", "youtube"]
+      confirm:
+        description: "Set to true only on the second call, after the user confirmed."
+        selector:
+          boolean:
     sequence:
       - action: rest_command.lms_tools
         data:
-          path: yt/shows
+          path: >-
+            unfollow?{{ {'what': what, 'kind': kind | default(''),
+            'confirm': 'true' if confirm else 'false'} | urlencode }}
         response_variable: r
       - *ret_vars
       - *ret_stop
 
-  youtube_episodes:
-    alias: "YouTube - épisodes d'une entrée"
-    description: "Liste les épisodes d'une entrée YouTube, numérotés à partir de 1."
+  recent:
+    alias: "What was played recently"
+    description: "What was played recently, where, and roughly when. Optionally filtered by player."
     mode: parallel
     fields:
-      entree:
-        description: "Nom de l'entrée YouTube, ex. Énigmes et aventures."
-        required: true
+      player:
+        description: "Limit to one player: Radio, Salon, Cinéma or Salle à manger. Optional."
         selector:
           text:
-      nombre:
-        description: "Nombre d'épisodes à lister (10 par défaut, 50 maximum). Optionnel."
+      limit:
+        description: "How many recent items to return (10 by default, 50 maximum). Optional."
         selector:
           number:
             min: 1
@@ -332,125 +193,7 @@ script:
     sequence:
       - action: rest_command.lms_tools
         data:
-          path: "yt/episodes?{{ {'show': entree, 'limit': nombre | default(10)} | urlencode }}"
-        response_variable: r
-      - *ret_vars
-      - *ret_stop
-
-  youtube_lancer_episode:
-    alias: "YouTube - lancer un épisode d'une entrée"
-    description: >-
-      Lance un épisode d'une entrée YouTube (numéro de la liste ou titre).
-      Sans lecteur précisé, joue sur la Radio de la cuisine.
-    mode: parallel
-    fields:
-      entree:
-        description: "Nom de l'entrée YouTube."
-        required: true
-        selector:
-          text:
-      episode:
-        description: "Numéro dans la liste des épisodes, ou titre (ex. Flic-Flac). 1 par défaut."
-        selector:
-          text:
-      lecteur:
-        description: "Lecteur : Radio, Salon, Cinéma ou Salle à manger. Optionnel."
-        selector:
-          text:
-    sequence:
-      - action: rest_command.lms_tools
-        data:
-          path: >-
-            yt/play?{{ {'show': entree, 'episode': episode | default('1') | string,
-            'player': lecteur | default('')} | urlencode }}
-        response_variable: r
-      - *ret_vars
-      - *ret_stop
-
-  youtube_rechercher:
-    alias: "YouTube - rechercher"
-    description: >-
-      Recherche des vidéos sur YouTube. Renvoie une liste numérotée ; utiliser le numéro avec
-      « YouTube - jouer » pour en écouter une.
-    mode: parallel
-    fields:
-      recherche:
-        description: "Ce qu'il faut chercher."
-        required: true
-        selector:
-          text:
-    sequence:
-      - action: rest_command.lms_tools
-        data:
-          path: "yt/search?{{ {'q': recherche} | urlencode }}"
-        response_variable: r
-      - *ret_vars
-      - *ret_stop
-
-  youtube_jouer:
-    alias: "YouTube - jouer tout de suite"
-    description: >-
-      Joue tout de suite l'audio d'une vidéo YouTube, sans l'enregistrer : numéro d'un résultat
-      de la dernière recherche YouTube, adresse d'une vidéo, ou texte à chercher (premier résultat).
-      Sans lecteur précisé, joue sur la Radio de la cuisine.
-    mode: parallel
-    fields:
-      quoi:
-        description: "Numéro de résultat, adresse de vidéo, ou recherche."
-        required: true
-        selector:
-          text:
-      lecteur:
-        description: "Lecteur : Radio, Salon, Cinéma ou Salle à manger. Optionnel."
-        selector:
-          text:
-    sequence:
-      - action: rest_command.lms_tools
-        data:
-          path: "yt/playnow?{{ {'q': quoi | string, 'player': lecteur | default('')} | urlencode }}"
-        response_variable: r
-      - *ret_vars
-      - *ret_stop
-
-  youtube_ajouter_entree:
-    alias: "YouTube - ajouter une entrée"
-    description: >-
-      Enregistre une émission YouTube comme entrée (visible sur la Radio dans Favoris > YouTube).
-      source = texte de recherche YouTube, ou adresse d'une playlist ou d'une chaîne.
-      Pour une recherche, seuls les titres contenant le nom de l'entrée sont gardés.
-    mode: single
-    fields:
-      nom:
-        description: "Nom de l'entrée, ex. Énigmes et aventures."
-        required: true
-        selector:
-          text:
-      source:
-        description: "Recherche YouTube, ou adresse de playlist ou de chaîne. Par défaut : le nom."
-        selector:
-          text:
-    sequence:
-      - action: rest_command.lms_tools
-        data:
-          path: "yt/add?{{ {'name': nom, 'source': source | default('')} | urlencode }}"
-        response_variable: r
-      - *ret_vars
-      - *ret_stop
-
-  youtube_retirer_entree:
-    alias: "YouTube - retirer une entrée"
-    description: "Retire une entrée YouTube enregistrée. Demander confirmation avant de l'utiliser."
-    mode: single
-    fields:
-      entree:
-        description: "Nom de l'entrée YouTube à retirer."
-        required: true
-        selector:
-          text:
-    sequence:
-      - action: rest_command.lms_tools
-        data:
-          path: "yt/remove?{{ {'show': entree} | urlencode }}"
+          path: "recent?{{ {'player': player | default(''), 'limit': limit | default(10)} | urlencode }}"
         response_variable: r
       - *ret_vars
       - *ret_stop

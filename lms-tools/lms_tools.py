@@ -1,34 +1,26 @@
 #!/usr/bin/env python3
 """
-lms-tools — petit service HTTP local qui expose LMS (favoris, bibliothèque, podcasts)
-sous forme de réponses JSON courtes, pour les outils de l'assistant Home Assistant.
+lms-tools — small local HTTP service exposing LMS (favourites, music library, podcasts, YouTube)
+as short JSON answers for the Home Assistant voice assistant tools.
 
-Aucune dépendance : Python 3 standard (Debian 12 : python3.11).
-Écoute par défaut sur 127.0.0.1:8765 (uniquement le Pi lui-même).
+No dependencies: Python 3 standard library only (Debian 12: python3.11).
+Listens by default on 127.0.0.1:8765 (the Pi itself only).
 
-Routes (GET, paramètres en query string) :
-  /health
-  /players
-  /favorites                          lister les stations favorites
-  /favorites/play?name=&player=       lancer une station favorite
-  /music/albums?artist=&composer=&genre=&q=
-  /music/artists?role=composer        (role optionnel)
-  /music/genres
-  /music/play?album=&artist=&player=  lancer un album
-  /podcasts                           podcasts suivis (LMS + ajoutés ici)
-  /podcasts/episodes?podcast=&limit=  derniers épisodes
-  /podcasts/play?podcast=&episode=&player=   episode=1 -> le plus récent
-  /podcasts/search?q=                 recherche sur Internet (annuaire Apple Podcasts)
-  /podcasts/add?n=|feed=&name=        ajouter (n = numéro dans la dernière recherche)
-  /podcasts/remove?podcast=           ne plus suivre un podcast (retiré de LMS)
-  /yt/shows                           entrées YouTube (émissions : recherche, playlist ou chaîne)
-  /yt/episodes?show=&limit=           épisodes d'une entrée
-  /yt/play?show=&episode=&player=     lancer un épisode (n° ou titre)
-  /yt/search?q=   /yt/playnow?q=&player=   chercher, jouer tout de suite (n°, adresse ou recherche)
-  /yt/add?name=&source=&filter=   /yt/remove?show=   gérer les entrées
-  /yt/menu                            ajoute le favori LMS « YouTube » (menu sur la Radio)
-  /yt/menu.opml /yt/show.opml /yt/audio   menus et audio pour les lecteurs (réseau local)
-  /podcasts/info?podcast=             détails (nom d'un podcast suivi, ou numéro/nom d'un résultat de recherche)
+Routes (GET, query-string parameters) — assistant-facing, intent-level:
+  /play?what=&player=&episode=      play anything: station, album, podcast/YouTube episode, or an
+                                     immediate YouTube search/link if nothing else matches
+  /find?query=&scope=&kind=&show=   search/browse. scope = auto|stations|music|followed|internet.
+                                     kind (scope=music only) = albums|artists|composers|genres.
+                                     show (scope=followed only) = restrict to one followed show.
+  /my_library?what=&kind=           what = followed|new|unheard ; kind = all|podcast|youtube
+  /follow?what=&kind=&source=       subscribe to a podcast or YouTube entry
+  /unfollow?what=&kind=&confirm=    unsubscribe ; call again with confirm=true to actually remove
+  /recent?player=&limit=            what was played, where, when
+
+Infrastructure routes (not assistant tools):
+  /health, /players
+  /yt/menu                          adds the LMS "YouTube" favourite (one-time setup)
+  /yt/menu.opml /yt/show.opml /yt/audio   menus and audio for the players (reachable from the LAN)
 """
 import difflib
 import email.utils
@@ -56,14 +48,14 @@ STATE_DIR = os.environ.get("STATE_DIRECTORY") or os.path.expanduser("~/.local/st
 LMS_PODCAST_PREFS = os.environ.get(
     "LMS_PODCAST_PREFS", "/var/lib/squeezeboxserver/prefs/plugin/podcast.prefs")
 COUNTRY = os.environ.get("PODCAST_COUNTRY", "FR")
-# Relais pour les URL d'épisodes que LMS ne sait pas lire directement (ex. Radio France, erreur 426).
-# Gabarit avec {url} (brut) ou {url_q} (encodé). Vide = pas de relais.
+# Relay for episode URLs LMS can't read directly (e.g. Radio France, 426 error).
+# Template with {url} (raw) or {url_q} (encoded). Empty = no relay.
 PODRELAY_TEMPLATE = os.environ.get("PODRELAY_TEMPLATE", "")
-# Flux Radio France lus à travers podrelay (qui réécrit les épisodes pour LMS). Vide = désactivé.
+# Radio France feeds read through podrelay (which rewrites episodes for LMS). Empty = disabled.
 PODRELAY_FEED = os.environ.get("PODRELAY_FEED", "http://127.0.0.1:9080/feed?url={url}")
 PODRELAY_HOSTS = [h.strip() for h in os.environ.get("PODRELAY_HOSTS", "radiofrance").split(",") if h.strip()]
 UA = "lms-tools/1.0"
-# Adresse sous laquelle les lecteurs joignent ce service (épisodes YouTube). LISTEN=0.0.0.0 pour le réseau local.
+# Address under which players reach this service (YouTube episodes). LISTEN=0.0.0.0 for the LAN.
 PUBLIC_HOST = os.environ.get("PUBLIC_HOST", "127.0.0.1")
 YTDLP = os.environ.get("YTDLP", "yt-dlp")
 FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
@@ -71,17 +63,20 @@ YT_SHOWS = os.path.join(STATE_DIR, "youtube.json")
 YT_DEFAULT = [{"name": "Énigmes et aventures", "source": "Enigmes et aventures pièces policières",
                "filter": "Enigmes et aventures"}]
 OWN_PODCASTS = os.path.join(STATE_DIR, "podcasts.json")
+HISTORY_FILE = os.path.join(STATE_DIR, "history.json")
+SEEN_FILE = os.path.join(STATE_DIR, "seen.json")
+HEARD_FILE = os.path.join(STATE_DIR, "heard.json")
 LMS_PODCAST_PAGE = LMS_URL.rsplit("/", 1)[0] + "/settings/server/plugins/Podcast/settings/basic.html"
 
 _lock = threading.Lock()
-_last_search = []
+_last_search = []  # unified /find(scope=internet) results: [{"n","kind","name",...}]
 
 
 class UserError(Exception):
-    """Erreur à renvoyer telle quelle à l'assistant (message en français)."""
+    """Error to return as-is to the assistant (French message, spoken to the household)."""
 
 
-# ---------------------------------------------------------------- utilitaires
+# ---------------------------------------------------------------- utilities
 def http_get(url, timeout=20):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -105,7 +100,7 @@ def norm(s):
 
 
 def find(query, items, key="name"):
-    """Trouve l'élément le plus proche (tolère accents, casse, fautes de transcription)."""
+    """Closest item in one list (tolerates accents, case, transcription mistakes)."""
     q = norm(query)
     if not q or not items:
         return None
@@ -120,11 +115,56 @@ def find(query, items, key="name"):
     return items[names.index(best[0])] if best else None
 
 
-ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+def closest(query, items, key="name"):
+    """Best fuzzy match within one list, with a 0..1 score (1.0 = exact, accent/case-insensitive)."""
+    q = norm(query)
+    if not q or not items:
+        return None, 0.0
+    best_item, best_score = None, 0.0
+    for item in items:
+        n = norm(item.get(key))
+        if not n:
+            continue
+        if n == q:
+            return item, 1.0
+        score = difflib.SequenceMatcher(None, q, n).ratio()
+        if q in n or n in q:
+            score = max(score, 0.85)
+        if score > best_score:
+            best_item, best_score = item, score
+    return best_item, best_score
+
+
+def resolve(query, sources):
+    """Cross-source resolver: sources = [(source_name, items, key), ...], tried in the given order.
+    Returns {"match": {"source","name","item","score"} or None, "alternatives": [...], "confidence":
+    "exact"|"fuzzy"|"none"}. An exact match found in exactly one source wins outright; a fuzzy match
+    only wins outright if it's clearly ahead of the runner-up, otherwise both surface as alternatives
+    so the caller can ask one clarifying question instead of guessing."""
+    candidates = []
+    for source_name, items, key in sources:
+        item, score = closest(query, items, key)
+        if item and score > 0:
+            candidates.append({"source": source_name, "name": item.get(key), "item": item, "score": score})
+    if not candidates:
+        return {"match": None, "alternatives": [], "confidence": "none"}
+    candidates.sort(key=lambda c: c["score"], reverse=True)
+    top = candidates[0]
+    if top["score"] >= 0.999:
+        exact = [c for c in candidates if c["score"] >= 0.999]
+        if len(exact) == 1:
+            return {"match": top, "alternatives": [], "confidence": "exact"}
+        return {"match": None, "alternatives": exact[:3], "confidence": "none"}
+    if top["score"] < 0.55:
+        return {"match": None, "alternatives": [], "confidence": "none"}
+    runner_up = candidates[1] if len(candidates) > 1 else None
+    if runner_up and top["score"] - runner_up["score"] < 0.12:
+        return {"match": top, "alternatives": candidates[1:3], "confidence": "fuzzy"}
+    return {"match": top, "alternatives": [], "confidence": "fuzzy"}
 
 
 def text(s, limit=300):
-    """Texte brut court (sans HTML) pour les réponses vocales."""
+    """Short plain text (no HTML) for voice answers."""
     s = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", str(s or "")))).strip()
     return s if len(s) <= limit else s[:limit].rsplit(" ", 1)[0] + "…"
 
@@ -133,7 +173,47 @@ def names_list(items, key="name", limit=15):
     return ", ".join(str(i.get(key)) for i in items[:limit])
 
 
-# ---------------------------------------------------------------- lecteurs
+def _load_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return default
+
+
+def _save_json(path, obj):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(obj, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def _say_playing(name, player):
+    if norm(player) == norm(DEFAULT_PLAYER):
+        return f"Je mets {name}."
+    return f"Je mets {name} sur {player}."
+
+
+def _log_play(kind, name, player):
+    with _lock:
+        hist = _load_json(HISTORY_FILE, [])
+        hist.append({"kind": kind, "name": name, "player": player, "at": time.time()})
+        _save_json(HISTORY_FILE, hist[-200:])
+
+
+def _mark_heard(kind, show, episode_id):
+    if not episode_id:
+        return
+    with _lock:
+        heard = _load_json(HEARD_FILE, {})
+        key = f"{kind}:{slug(show)}"
+        ids = list(dict.fromkeys(heard.get(key, []) + [episode_id]))
+        heard[key] = ids[-200:]
+        _save_json(HEARD_FILE, heard)
+
+
+# ---------------------------------------------------------------- players
 def players():
     res = lms(["players", 0, 50])
     return [{"name": p.get("name"), "id": p.get("playerid"), "connected": bool(int(p.get("connected", 0) or 0))}
@@ -151,7 +231,7 @@ def get_player(name):
     return p
 
 
-# ---------------------------------------------------------------- favoris
+# ---------------------------------------------------------------- stations (presets + favourites)
 def favorites(item_id=None, depth=0):
     cmd = ["favorites", "items", 0, 200, "want_url:1"]
     if item_id:
@@ -159,7 +239,7 @@ def favorites(item_id=None, depth=0):
     out = []
     for it in lms(cmd).get("loop_loop", []):
         if f":{PORT}/yt/" in str(it.get("url") or ""):
-            continue  # favori « YouTube » : c'est un menu, pas une station
+            continue  # the "YouTube" favourite is a menu, not a station
         audio = bool(int(it.get("isaudio", 0) or 0))
         folder = bool(int(it.get("hasitems", 0) or 0))
         if folder and not audio and depth < 2:
@@ -174,7 +254,7 @@ def clean_name(s):
 
 
 def presets():
-    """Presets (boutons 1-6) des lecteurs, ex. Squeezebox Radio. Stockés dans les préférences du lecteur."""
+    """Player presets (buttons 1-6), e.g. on the Squeezebox Radio. Stored in player preferences."""
     out, seen = [], set()
     for pl in players():
         arr = lms(["playerpref", "presets", "?"], pl["id"]).get("_p2") or []
@@ -187,7 +267,7 @@ def presets():
 
 
 def stations():
-    """Presets des lecteurs + favoris LMS, sans doublons de nom."""
+    """Player presets + LMS favourites, deduplicated by name."""
     out = presets()
     names = {norm(s["name"]) for s in out}
     for f in favorites():
@@ -196,29 +276,29 @@ def stations():
     return out
 
 
-def r_favorites(p):
-    st = stations()
-    return {"stations": [s["name"] for s in st], "nombre": len(st)}
-
-
-def r_favorites_play(p):
-    st = stations()
-    sel = (p.get("name") or "").strip()
-    m = re.fullmatch(r"(?:preset|bouton|numero|n)?\s*(\d)", norm(sel))
-    f = next((s for s in st if m and s.get("preset") == int(m.group(1))), None) or find(sel, st)
-    if not f:
-        raise UserError(f"Station « {sel} » introuvable. Stations : {names_list(st)}.")
-    pl = get_player(p.get("player"))
+def _play_station(f, player_name):
+    pl = get_player(player_name)
     if f.get("url"):
         lms(["playlist", "play", f["url"], f["name"]], pl["id"])
     else:
         lms(["favorites", "playlist", "play", f"item_id:{f['id']}"], pl["id"])
-    return {"lecture": f["name"], "lecteur": pl["name"]}
+    _log_play("station", f["name"], pl["name"])
+    return {"say": _say_playing(f["name"], pl["name"]), "playing": f["name"], "player": pl["name"], "source": "station"}
 
 
-# ---------------------------------------------------------------- musique
+def _find_stations(query):
+    st = stations()
+    if query:
+        hit, score = closest(query, st)
+        st = [hit] if hit and score >= 0.55 else []
+    names = [s["name"] for s in st]
+    say = f"Tes stations : {', '.join(names[:15])}." if names else "Je ne trouve pas de station correspondante."
+    return {"say": say, "results": [{"name": n} for n in names], "count": len(names)}
+
+
+# ---------------------------------------------------------------- music
 def lookup(kind, name, extra=()):
-    """kind = artists | genres -> {'name','id'} le plus proche."""
+    """kind = artists | genres -> closest {'name','id'}."""
     key = "artist" if kind == "artists" else "genre"
 
     def fetch(cmd):
@@ -251,40 +331,57 @@ def albums(artist=None, composer=None, genre=None, q=None):
     out = []
     for a in lms(cmd).get("albums_loop", []):
         year = a.get("year")
-        out.append({"album": a.get("album"), "artiste": a.get("artist"),
-                    "annee": year if year not in (None, "", 0, "0") else None, "id": a.get("id")})
+        out.append({"album": a.get("album"), "artist": a.get("artist"),
+                    "year": year if year not in (None, "", 0, "0") else None, "id": a.get("id")})
     return out
 
 
-def r_albums(p):
-    al = albums(p.get("artist"), p.get("composer"), p.get("genre"), p.get("q"))
-    return {"albums": [{k: v for k, v in a.items() if k != "id" and v} for a in al], "nombre": len(al)}
+def _album_candidates():
+    return [{**a, "_label": f"{a['album']} {a['artist']}"} for a in albums()]
 
 
-def r_artists(p):
-    cmd = ["artists", 0, 1000]
-    if norm(p.get("role")).startswith("compos"):
-        cmd.append("role_id:COMPOSER")
-    return {"artistes": [x.get("artist") for x in lms(cmd).get("artists_loop", [])]}
-
-
-def r_genres(p):
-    return {"genres": [x.get("genre") for x in lms(["genres", 0, 500]).get("genres_loop", [])]}
-
-
-def r_music_play(p):
-    al = albums(artist=p.get("artist"))
-    a = find(p.get("album"), al, key="album")
-    if not a:
-        raise UserError(f"Album « {p.get('album')} » introuvable.")
-    pl = get_player(p.get("player"))
+def _play_album(a, player_name):
+    pl = get_player(player_name)
     lms(["playlistcontrol", "cmd:load", f"album_id:{a['id']}"], pl["id"])
-    return {"lecture": a["album"], "artiste": a["artiste"], "lecteur": pl["name"]}
+    _log_play("music", a["album"], pl["name"])
+    return {"say": _say_playing(a["album"], pl["name"]), "playing": a["album"], "artist": a["artist"],
+            "player": pl["name"], "source": "music"}
+
+
+def _find_music(query, kind):
+    if kind in ("artists", "composers"):
+        cmd = ["artists", 0, 1000]
+        if kind == "composers":
+            cmd.append("role_id:COMPOSER")
+        names = [x.get("artist") for x in lms(cmd).get("artists_loop", [])]
+        if query:
+            names = [n for n in names if norm(query) in norm(n)]
+        label = "compositeurs" if kind == "composers" else "artistes"
+        say = f"Tes {label} : {', '.join(names[:15])}." if names else f"Aucun·e {label[:-1]} trouvé·e."
+        return {"say": say, "results": [{"name": n} for n in names], "count": len(names)}
+    if kind == "genres":
+        names = [x.get("genre") for x in lms(["genres", 0, 500]).get("genres_loop", [])]
+        if query:
+            names = [n for n in names if norm(query) in norm(n)]
+        say = f"Tes genres : {', '.join(names[:15])}." if names else "Aucun genre trouvé."
+        return {"say": say, "results": [{"name": n} for n in names], "count": len(names)}
+    al = albums(q=query) if query else albums()
+    if query and not al:
+        for kw in ("artist", "genre", "composer"):
+            try:
+                al = albums(**{kw: query})
+            except UserError:
+                continue
+            if al:
+                break
+    say = (f"{len(al)} album(s) trouvé(s) : {', '.join(a['album'] for a in al[:10])}."
+           if al else "Aucun album trouvé.")
+    return {"say": say, "results": al, "count": len(al)}
 
 
 # ---------------------------------------------------------------- podcasts
 def lms_feeds():
-    """Abonnements du plugin Podcasts de LMS (lecture seule du fichier de préférences)."""
+    """Subscriptions of the LMS Podcasts plugin (read-only, from the preferences file)."""
     try:
         with open(LMS_PODCAST_PREFS, encoding="utf-8") as fh:
             txt = fh.read()
@@ -316,12 +413,12 @@ def lms_feeds():
 
 
 class _FormFields(HTMLParser):
-    """Relève les champs (et leurs valeurs actuelles) du formulaire de réglages LMS."""
+    """Collects the fields (and current values) of the LMS settings form."""
 
     def __init__(self):
         super().__init__()
         self.fields, self._select, self._options, self._in_form = [], None, [], False
-        self.deletes, self._row = [], []   # (valeur, texte de la ligne) des cases « supprimer »
+        self.deletes, self._row = [], []   # (value, row text) of the "delete" checkboxes
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
@@ -364,8 +461,8 @@ class _FormFields(HTMLParser):
 
 
 def lms_add_feed(feed):
-    """Ajoute un flux au plugin Podcasts de LMS, comme le formulaire de sa page de réglages
-    (en renvoyant tous les réglages actuels tels quels). Radio France passe par podrelay."""
+    """Adds a feed to the LMS Podcasts plugin, like its settings-page form would (resubmitting all
+    current settings as-is). Radio France goes through podrelay."""
     url = feed_url(feed)
     try:
         page = http_get(LMS_PODCAST_PAGE).decode("utf-8", "replace")
@@ -387,8 +484,8 @@ def lms_add_feed(feed):
 
 
 def lms_remove_feed(feed, name):
-    """Retire un flux du plugin Podcasts de LMS en cochant SA case « supprimer » (repérée par le texte
-    de sa ligne : adresse ou nom). Refuse s'il y a la moindre ambiguïté."""
+    """Removes a feed from the LMS Podcasts plugin by checking ITS "delete" box (identified by its
+    row text: address or name). Refuses on the slightest ambiguity."""
     page = http_get(LMS_PODCAST_PAGE).decode("utf-8", "replace")
     form = _FormFields()
     form.feed(page)
@@ -398,7 +495,6 @@ def lms_remove_feed(feed, name):
     if len(hits) != 1:
         raise UserError("Je ne parviens pas à repérer ce podcast sans ambiguïté dans LMS ; "
                         "retirez-le depuis Paramètres > Avancé > Podcasts.")
-    before = {unrelay(f["feed"]) for f in lms_feeds()}
     fields = [(k, v) for k, v in form.fields if k not in ("newfeed", "delete", "saveSettings")]
     fields += [("delete", hits[0]), ("saveSettings", "1")]
     req = urllib.request.Request(LMS_PODCAST_PAGE, data=urllib.parse.urlencode(fields).encode(),
@@ -408,19 +504,10 @@ def lms_remove_feed(feed, name):
     check = html.unescape(http_get(LMS_PODCAST_PAGE).decode("utf-8", "replace"))
     if feed in check or feed_url(feed) in check:
         raise UserError("LMS n'a pas retiré le podcast.")
-    return before
-
-
-def r_podcast_remove(p):
-    pod = get_podcast(p.get("podcast"))
-    lms_remove_feed(pod["feed"], pod["name"])
-    with _lock:
-        save_own([f for f in own_feeds() if unrelay(f["feed"]) != pod["feed"]])
-    return {"retire": pod["name"]}
 
 
 def migrate_own_feeds():
-    """Transfère dans LMS les podcasts ajoutés par une ancienne version (liste locale)."""
+    """Moves podcasts added by an older version (local list) into LMS."""
     own = own_feeds()
     if not own:
         return
@@ -430,9 +517,9 @@ def migrate_own_feeds():
         try:
             if unrelay(f["feed"]) not in in_lms:
                 lms_add_feed(f["feed"])
-            print(f"migré vers LMS : {f.get('name')}", flush=True)
+            print(f"migrated to LMS: {f.get('name')}", flush=True)
         except (UserError, OSError) as e:
-            print(f"migration impossible pour {f.get('name')} : {e}", flush=True)
+            print(f"migration failed for {f.get('name')}: {e}", flush=True)
             left.append(f)
     save_own(left)
 
@@ -471,6 +558,7 @@ def parse_feed(feed):
     ch = root.find("channel")
     if ch is None:
         raise UserError("Ce flux n'est pas un flux RSS de podcast.")
+    ns = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
     eps = []
     for it in ch.findall("item"):
         enc = it.find("enclosure")
@@ -483,7 +571,8 @@ def parse_feed(feed):
         except (TypeError, ValueError):
             dt = None
         eps.append({"title": (it.findtext("title") or "").strip(), "dt": dt, "url": url,
-                    "desc": text(it.findtext("description") or it.findtext(ITUNES + "summary"))})
+                    "id": it.findtext("guid") or url,
+                    "desc": text(it.findtext("description") or it.findtext(ns + "summary"))})
     eps.sort(key=lambda e: e["dt"].timestamp() if e["dt"] else 0, reverse=True)
     for i, e in enumerate(eps, 1):
         e["n"] = i
@@ -492,10 +581,11 @@ def parse_feed(feed):
 
 
 def feed_info(feed):
+    ns = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
     root = ET.fromstring(http_get(feed_url(feed)))
     ch = root.find("channel")
-    return {"auteur": text(ch.findtext(ITUNES + "author")) if ch is not None else None,
-            "description": text((ch.findtext("description") or ch.findtext(ITUNES + "summary")) if ch is not None else "", 600)}
+    return {"author": text(ch.findtext(ns + "author")) if ch is not None else None,
+            "description": text((ch.findtext("description") or ch.findtext(ns + "summary")) if ch is not None else "", 600)}
 
 
 def get_podcast(name):
@@ -509,14 +599,14 @@ def get_podcast(name):
 
 
 def feed_url(feed):
-    """Adresse à lire pour un flux : via podrelay pour Radio France, sinon telle quelle."""
+    """URL to actually read a feed from: through podrelay for Radio France, as-is otherwise."""
     if PODRELAY_FEED and any(h in urllib.parse.urlparse(feed).netloc for h in PODRELAY_HOSTS):
         return PODRELAY_FEED.format(url=feed, url_q=urllib.parse.quote(feed, safe=""))
     return feed
 
 
 def unrelay(feed):
-    """Adresse d'origine d'un flux, même s'il est enregistré sous sa forme podrelay."""
+    """Original feed address, even when stored in its podrelay form."""
     m = re.match(r"https?://(?:127\.0\.0\.1|localhost)(?::\d+)?/feed\?url=(.+)$", feed or "")
     return urllib.parse.unquote(m.group(1)) if m else feed
 
@@ -527,68 +617,47 @@ def relay(url):
     return url
 
 
-def r_podcasts(p):
-    pods = all_podcasts()
-    return {"podcasts": [x["name"] for x in pods], "nombre": len(pods)}
-
-
-def r_episodes(p):
-    pod = get_podcast(p.get("podcast"))
-    limit = max(1, min(int(p.get("limit") or 5), 20))
-    _, eps = parse_feed(pod["feed"])
-    return {"podcast": pod["name"],
-            "episodes": [{"n": e["n"], "titre": e["title"], "date": e["date"]} for e in eps[:limit]]}
-
-
-def r_podcast_play(p):
-    pod = get_podcast(p.get("podcast"))
+def _play_podcast_episode(pod, episode_sel, player_name):
     _, eps = parse_feed(pod["feed"])
     if not eps:
         raise UserError(f"Aucun épisode trouvé pour {pod['name']}.")
-    ep = None
-    sel = (p.get("episode") or "1").strip()
-    if sel.isdigit():
-        n = int(sel)
-        ep = eps[n - 1] if 1 <= n <= len(eps) else None
-    else:
-        ep = find(sel, eps, key="title")
+    sel = (episode_sel or "1").strip()
+    ep = (eps[int(sel) - 1] if sel.isdigit() and 1 <= int(sel) <= len(eps)
+          else (None if sel.isdigit() else find(sel, eps, key="title")))
     if not ep:
         raise UserError(f"Épisode « {sel} » introuvable pour {pod['name']}.")
-    pl = get_player(p.get("player"))
+    pl = get_player(player_name)
     lms(["playlist", "play", relay(ep["url"]), ep["title"]], pl["id"])
-    return {"lecture": ep["title"], "date": ep["date"], "podcast": pod["name"], "lecteur": pl["name"]}
+    _mark_heard("podcast", pod["name"], ep["id"])
+    _log_play("podcast", ep["title"], pl["name"])
+    return {"say": _say_playing(ep["title"], pl["name"]), "playing": ep["title"], "date": ep["date"],
+            "show": pod["name"], "player": pl["name"], "source": "podcast"}
 
 
 def fyyd_search(title):
-    """Annuaire fyyd.de : fournit l'adresse du flux RSS (que l'annuaire Apple omet parfois)."""
+    """fyyd.de directory: provides the RSS feed address (sometimes missing from the Apple directory)."""
     url = "https://api.fyyd.de/0.2/search/podcast?" + urllib.parse.urlencode({"title": title, "count": 10})
     try:
         data = json.loads(http_get(url)).get("data") or []
     except (OSError, ValueError):
         return []
-    return [{"name": d.get("title"), "auteur": d.get("author"), "feed": d.get("xmlURL")}
+    return [{"name": d.get("title"), "author": d.get("author"), "feed": d.get("xmlURL")}
             for d in data if d.get("title") and d.get("xmlURL")]
 
 
-def r_search(p):
-    q = (p.get("q") or "").strip()
-    if not q:
-        raise UserError("Que faut-il chercher ?")
+def _podcast_search_raw(q):
     url = "https://itunes.apple.com/search?" + urllib.parse.urlencode(
         {"media": "podcast", "entity": "podcast", "country": COUNTRY, "limit": 8, "term": q})
     try:
         data = json.loads(http_get(url))
     except (OSError, ValueError) as e:
         raise UserError(f"Recherche impossible ({e}).")
-    # Apple ne fournit pas toujours l'adresse du flux (ex. Radio France) : elle sera retrouvée à l'ajout.
-    res = [{"n": i, "name": r.get("collectionName"), "auteur": r.get("artistName"), "feed": r.get("feedUrl")}
-           for i, r in enumerate((x for x in data.get("results", []) if x.get("collectionName")), 1)]
+    # Apple doesn't always provide the feed address (e.g. Radio France); resolved lazily when followed.
+    res = [{"name": r.get("collectionName"), "author": r.get("artistName"), "feed": r.get("feedUrl")}
+           for r in data.get("results", []) if r.get("collectionName")]
     if not res:
-        res = [{"n": i, "name": f["name"], "auteur": f.get("auteur"), "feed": f["feed"]}
-               for i, f in enumerate(fyyd_search(q)[:8], 1)]
-    with _lock:
-        _last_search[:] = res
-    return {"resultats": [{k: v for k, v in r.items() if k != "feed"} for r in res], "nombre": len(res)}
+        res = [{"name": f["name"], "author": f.get("author"), "feed": f["feed"]} for f in fyyd_search(q)[:8]]
+    return res
 
 
 RF_STATIONS = {"france culture": "franceculture", "france inter": "franceinter",
@@ -597,14 +666,14 @@ RF_STATIONS = {"france culture": "franceculture", "france inter": "franceinter",
 
 
 def radiofrance_feed(name, author):
-    """Flux d'un podcast Radio France, lu sur sa page radiofrance.fr/<station>/podcasts/<nom>."""
+    """Feed of a Radio France podcast, read from its radiofrance.fr/<station>/podcasts/<name> page."""
     a = norm(author)
-    stations = [v for k, v in RF_STATIONS.items() if k in a]
-    if not stations and "radio france" in a:
-        stations = list(dict.fromkeys(RF_STATIONS.values()))
-    slug = norm(name).replace(" ", "-")
-    for st in stations:
-        url = f"https://www.radiofrance.fr/{st}/podcasts/{slug}"
+    rf_stations = [v for k, v in RF_STATIONS.items() if k in a]
+    if not rf_stations and "radio france" in a:
+        rf_stations = list(dict.fromkeys(RF_STATIONS.values()))
+    slug_ = norm(name).replace(" ", "-")
+    for st in rf_stations:
+        url = f"https://www.radiofrance.fr/{st}/podcasts/{slug_}"
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=20) as r:
@@ -618,11 +687,11 @@ def radiofrance_feed(name, author):
 
 
 def resolve_feed(hit):
-    """Adresse du flux RSS : Apple, sinon annuaire fyyd, sinon page Radio France."""
+    """RSS feed address: Apple, else the fyyd directory, else the Radio France page."""
     if hit.get("feed"):
         return hit["feed"]
     f = find(hit["name"], fyyd_search(hit["name"]))
-    feed = f["feed"] if f else radiofrance_feed(hit["name"], hit.get("auteur"))
+    feed = f["feed"] if f else radiofrance_feed(hit["name"], hit.get("author"))
     if not feed:
         raise UserError(f"Impossible de trouver le flux RSS de « {hit['name']} ». "
                         "Donnez-moi l'adresse du flux pour l'ajouter directement.")
@@ -630,65 +699,241 @@ def resolve_feed(hit):
     return feed
 
 
-def r_info(p):
-    """Détails d'un podcast : suivi, ou résultat de la dernière recherche (numéro ou nom)."""
-    sel = (p.get("podcast") or "").strip()
+def _find_followed(query, show):
+    q = norm(query)
+    shows = []
+    if show:
+        pod, yts = find(show, all_podcasts()), find(show, yt_shows())
+        if pod:
+            shows.append(("podcast", pod))
+        if yts:
+            shows.append(("youtube", yts))
+        if not shows:
+            raise UserError(f"« {show} » n'est pas une émission suivie (ni podcast, ni YouTube).")
+    else:
+        shows = [("podcast", s) for s in all_podcasts()] + [("youtube", s) for s in yt_shows()]
+    results = []
+    for kind, sh in shows:
+        try:
+            eps = _episodes_for(kind, sh, 30)
+        except UserError:
+            continue
+        for e in eps:
+            haystack = norm(e["title"]) + " " + norm(e.get("desc") or "")
+            if not q or q in haystack:
+                results.append({"show": sh["name"], "kind": kind, "n": e["n"], "title": e["title"], "date": e["date"]})
+    detail = {}
+    if show and shows and shows[0][0] == "podcast":
+        try:
+            detail = feed_info(shows[0][1]["feed"])
+        except (UserError, ET.ParseError):
+            pass
+    if not results:
+        return {"say": "Je ne trouve rien dans ce que tu suis.", "results": [], "count": 0, **detail}
+    names = ", ".join(f"{r['title']} ({r['show']})" for r in results[:5])
+    return {"say": f"J'ai trouvé : {names}.", "results": results, "count": len(results), **detail}
+
+
+def _episodes_for(kind, sh, limit):
+    if kind == "podcast":
+        _, eps = parse_feed(sh["feed"])
+        return eps[:limit]
+    eps = yt_episodes(sh)
+    return [{"n": e["n"], "title": e["title"], "date": None, "desc": None, "id": e["id"]} for e in eps[:limit]]
+
+
+def r_my_library(p):
+    what = (p.get("what") or "followed").strip().lower()
+    kind = (p.get("kind") or "all").strip().lower()
+    if what == "followed":
+        return _my_library_followed(kind)
+    if what == "new":
+        return _my_library_new(kind)
+    if what == "unheard":
+        return _my_library_unheard(kind)
+    raise UserError("« what » doit être followed, new ou unheard.")
+
+
+def _my_library_followed(kind):
+    names = ([] if kind == "youtube" else [p["name"] for p in all_podcasts()]) + \
+            ([] if kind == "podcast" else [s["name"] for s in yt_shows()])
+    say = f"Tu suis {len(names)} émission(s) : {', '.join(names[:15])}." if names else "Tu ne suis rien pour l'instant."
+    return {"say": say, "followed": names, "count": len(names)}
+
+
+def _my_library_new(kind):
+    seen = _load_json(SEEN_FILE, {})
+    new_items = []
+    for pod in ([] if kind == "youtube" else all_podcasts()):
+        key = f"podcast:{slug(pod['name'])}"
+        try:
+            _, eps = parse_feed(pod["feed"])
+        except UserError:
+            continue
+        known = set(seen.get(key, []))
+        new_items += [{"show": pod["name"], "title": e["title"], "date": e["date"]}
+                      for e in eps[:10] if e["id"] not in known]
+        seen[key] = [e["id"] for e in eps[:30]]
+    for sh in ([] if kind == "podcast" else yt_shows()):
+        key = f"youtube:{slug(sh['name'])}"
+        try:
+            eps = yt_episodes(sh)
+        except UserError:
+            continue
+        known = set(seen.get(key, []))
+        new_items += [{"show": sh["name"], "title": e["title"], "date": None}
+                      for e in eps[:10] if e["id"] not in known]
+        seen[key] = [e["id"] for e in eps[:30]]
+    with _lock:
+        _save_json(SEEN_FILE, seen)
+    if not new_items:
+        return {"say": "Rien de nouveau depuis la dernière fois.", "new": []}
+    names = ", ".join(f"{i['title']} ({i['show']})" for i in new_items[:5])
+    return {"say": f"Il y a du nouveau : {names}.", "new": new_items}
+
+
+def _my_library_unheard(kind):
+    heard = _load_json(HEARD_FILE, {})
+    items = []
+    for pod in ([] if kind == "youtube" else all_podcasts()):
+        known = set(heard.get(f"podcast:{slug(pod['name'])}", []))
+        try:
+            _, eps = parse_feed(pod["feed"])
+        except UserError:
+            continue
+        items += [{"show": pod["name"], "title": e["title"], "date": e["date"]}
+                  for e in eps[:10] if e["id"] not in known]
+    for sh in ([] if kind == "podcast" else yt_shows()):
+        known = set(heard.get(f"youtube:{slug(sh['name'])}", []))
+        try:
+            eps = yt_episodes(sh)
+        except UserError:
+            continue
+        items += [{"show": sh["name"], "title": e["title"], "date": None}
+                  for e in eps[:10] if e["id"] not in known]
+    if not items:
+        return {"say": "Tu as tout écouté.", "unheard": []}
+    names = ", ".join(f"{i['title']} ({i['show']})" for i in items[:5])
+    return {"say": f"Pas encore écouté : {names}.", "unheard": items}
+
+
+def r_recent(p):
+    limit = max(1, min(int(p.get("limit") or 10), 50))
+    player = (p.get("player") or "").strip()
+    hist = list(reversed(_load_json(HISTORY_FILE, [])))
+    if player:
+        hist = [h for h in hist if norm(player) in norm(h.get("player"))]
+    hist = hist[:limit]
+    if not hist:
+        return {"say": "Rien dans l'historique récent.", "recent": []}
+    first = hist[0]
+    return {"say": f"Le dernier écouté : {first['name']} sur {first['player']}.",
+            "recent": [{"name": h["name"], "kind": h["kind"], "player": h["player"]} for h in hist]}
+
+
+# ---------------------------------------------------------------- follow / unfollow
+def _guess_follow_kind(what, source):
+    probe = source or what
+    if re.match(r"https?://", probe, re.I) and ("youtube.com" in probe.lower() or "youtu.be" in probe.lower()):
+        return "youtube"
     with _lock:
         last = list(_last_search)
-    hit = None
-    if sel.isdigit():
-        n = int(sel)
-        hit = last[n - 1] if 1 <= n <= len(last) else None
+    sel = what.strip()
+    hit = last[int(sel) - 1] if sel.isdigit() and 1 <= int(sel) <= len(last) else find(sel, last)
+    if hit and hit.get("kind") == "youtube":
+        return "youtube"
+    return "podcast"
+
+
+def _follow_podcast(what):
+    if re.match(r"https?://", what, re.I):
+        feed, name = what.strip(), None
     else:
-        hit = find(sel, all_podcasts()) or find(sel, last)
-        if not hit:
-            found = fyyd_search(sel)
-            hit = find(sel, found)
-    if not hit:
-        raise UserError(f"Podcast « {sel} » introuvable (ni suivi, ni dans la dernière recherche).")
-    feed = resolve_feed(hit)
-    try:
-        info = feed_info(feed)
-        title, eps = parse_feed(feed)
-    except (OSError, ET.ParseError, UserError) as e:
-        raise UserError(f"Flux du podcast illisible ({e}).")
-    suivi = any(x["feed"] == feed for x in all_podcasts())
-    return {"podcast": hit.get("name") or title, "auteur": info["auteur"] or hit.get("auteur"),
-            "description": info["description"], "suivi": suivi, "nombre_episodes": len(eps),
-            "derniers_episodes": [{"titre": e["title"], "date": e["date"], "resume": text(e["desc"], 200)}
-                                  for e in eps[:5]]}
-
-
-def r_add(p):
-    feed, name = (p.get("feed") or "").strip(), (p.get("name") or "").strip()
-    if (p.get("n") or "").strip().lower().startswith("http"):
-        feed = p["n"].strip()
-    if not feed:
         with _lock:
             last = list(_last_search)
-        if not last:
-            raise UserError("Faites d'abord une recherche de podcast.")
-        sel = (p.get("n") or name).strip()
-        hit = last[int(sel) - 1] if sel.isdigit() and 1 <= int(sel) <= len(last) else find(sel, last)
-        if not hit:
-            raise UserError(f"« {sel} » ne correspond à aucun résultat de la dernière recherche.")
+        sel = what.strip()
+        hit = last[int(sel) - 1] if sel.isdigit() and 1 <= int(sel) <= len(last) else \
+            find(sel, [r for r in last if r.get("kind") == "podcast"])
+        if not hit or hit.get("kind") != "podcast":
+            raise UserError(f"« {what} » ne correspond à aucun résultat de podcast de la dernière recherche.")
         feed, name = resolve_feed(hit), hit["name"]
-    title, eps = parse_feed(feed)  # vérifie que le flux est lisible
+    title, eps = parse_feed(feed)  # also checks the feed is readable
     name = name or title or feed
     if any(x["feed"] == feed for x in all_podcasts()):
-        return {"deja_suivi": name}
+        return {"say": f"Tu suis déjà {name}.", "already_followed": name}
     with _lock:
         lms_add_feed(feed)
-    return {"ajoute": name, "episodes_disponibles": len(eps), "visible_sur_la_radio": True}
+    return {"say": f"C'est fait, je te mets {name} dans tes podcasts.",
+            "followed": name, "episodes_available": len(eps)}
 
 
+def _follow_youtube(name, source=None):
+    name = (name or "").strip()
+    if not name:
+        raise UserError("Quel nom donner à cette entrée ?")
+    source = (source or name).strip()
+    flt = "" if source.lower().startswith("http") else name
+    show = {"name": name, "source": source, "filter": flt}
+    _yt_eps.pop(slug(name), None)
+    n = len(yt_episodes(show))
+    if not n:
+        raise UserError(f"Aucun épisode trouvé sur YouTube pour « {source} ».")
+    save_yt_shows([s for s in yt_shows() if slug(s["name"]) != slug(name)] + [show])
+    return {"say": f"C'est ajouté, {name} est maintenant dans tes émissions YouTube.",
+            "followed": name, "episodes": n}
 
-# ---------------------------------------------------------------- YouTube (espace à part)
-# Entrées YouTube = émissions définies par une recherche, une playlist ou une chaîne.
-# Sur la Radio : favori LMS « YouTube » -> menu OPML servi ici (entrées -> épisodes -> lecture).
-_yt_urls = {}       # id vidéo -> (adresse audio, horodatage)
-_yt_eps = {}        # slug -> (épisodes, horodatage)
-_yt_last = []       # derniers résultats de recherche YouTube
+
+def r_follow(p):
+    what = (p.get("what") or "").strip()
+    if not what:
+        raise UserError("Qu'est-ce qu'il faut suivre ?")
+    kind = (p.get("kind") or "auto").strip().lower()
+    if kind not in ("auto", "podcast", "youtube"):
+        kind = "auto"
+    if kind == "auto":
+        kind = _guess_follow_kind(what, p.get("source"))
+    if kind == "youtube":
+        return _follow_youtube(what, p.get("source"))
+    return _follow_podcast(what)
+
+
+def r_unfollow(p):
+    what = (p.get("what") or "").strip()
+    if not what:
+        raise UserError("Qu'est-ce qu'il faut ne plus suivre ?")
+    kind = (p.get("kind") or "auto").strip().lower()
+    confirm = str(p.get("confirm") or "").strip().lower() in ("1", "true", "oui", "yes")
+    pod = yts = None
+    if kind in ("auto", "podcast"):
+        try:
+            pod = get_podcast(what)
+        except UserError:
+            pod = None
+    if kind in ("auto", "youtube") and not pod:
+        try:
+            yts = get_show(what)
+        except UserError:
+            yts = None
+    target, target_kind = (pod, "podcast") if pod else (yts, "youtube")
+    if not target:
+        raise UserError(f"« {what} » n'est pas suivi (ni podcast, ni YouTube).")
+    name = target["name"]
+    if not confirm:
+        return {"say": f"Tu veux vraiment ne plus suivre {name} ?", "ask": True, "pending_unfollow": name}
+    if target_kind == "podcast":
+        lms_remove_feed(target["feed"], target["name"])
+        with _lock:
+            save_own([f for f in own_feeds() if unrelay(f["feed"]) != target["feed"]])
+    else:
+        save_yt_shows([s for s in yt_shows() if slug(s["name"]) != slug(name)])
+    return {"say": f"C'est fait, je ne suis plus {name}.", "removed": name, "kind": target_kind}
+
+
+# ---------------------------------------------------------------- YouTube (separate space)
+# YouTube entries = shows defined by a search, a playlist, or a channel.
+# On the Radio: LMS favourite "YouTube" -> OPML menu served here (entries -> episodes -> playback).
+_yt_urls = {}       # video id -> (audio url, timestamp)
+_yt_eps = {}        # slug -> (episodes, timestamp)
 
 
 def ytdlp(args, timeout=120):
@@ -732,7 +977,7 @@ def episode_title(t):
 
 
 def yt_source(src):
-    """Recherche -> ytsearch ; adresse de chaîne -> ses vidéos ; playlist -> telle quelle."""
+    """Search -> ytsearch ; channel address -> its videos ; playlist -> as-is."""
     src = src.strip()
     if not src.lower().startswith("http"):
         return f"ytsearch50:{src}"
@@ -755,7 +1000,7 @@ def yt_episodes(show):
         if not vid or (want and want not in norm(title)) or norm(ep) in seen or title in ("[Private video]", "[Deleted video]"):
             continue
         seen.add(norm(ep))
-        eps.append({"n": len(eps) + 1, "id": vid, "titre": ep, "duree": e.get("duration")})
+        eps.append({"n": len(eps) + 1, "id": vid, "title": ep, "duration_sec": e.get("duration")})
     _yt_eps[key] = (eps, time.time())
     return eps
 
@@ -781,7 +1026,7 @@ def yt_audio_url(vid, fresh=False):
 
 
 def ffmpeg_audio(src):
-    """Réencode en MP3 l'audio DASH/AAC fragmenté de YouTube, que les Squeezebox ne décodent pas."""
+    """Re-encodes YouTube's fragmented DASH/AAC audio to MP3, which Squeezebox players can't decode."""
     return subprocess.Popen(
         [FFMPEG, "-nostdin", "-loglevel", "error", "-user_agent", "Mozilla/5.0",
          "-reconnect", "1", "-reconnect_streamed", "1", "-rw_timeout", "15000000",
@@ -790,8 +1035,8 @@ def ffmpeg_audio(src):
 
 
 def yt_audio_source(vid):
-    """Résout l'audio YouTube en flux MP3 (voir ffmpeg_audio) ; réessaie une fois avec une adresse fraîche."""
-    err = "échec"
+    """Resolves YouTube audio into an MP3 stream (see ffmpeg_audio); retries once with a fresh URL."""
+    err = "failed"
     for attempt in (0, 1):
         src = yt_audio_url(vid, fresh=attempt == 1)
         proc = ffmpeg_audio(src)
@@ -821,97 +1066,75 @@ def mmss(sec):
     return f"{sec // 3600}h{sec % 3600 // 60:02d}" if sec >= 3600 else f"{sec // 60} min"
 
 
-# --- routes assistant
-def r_yt_shows(p):
-    return {"entrees": [{"nom": s["name"], "source": s["source"]} for s in yt_shows()]}
-
-
-def r_yt_episodes(p):
-    sh = get_show(p.get("show"))
-    limit = max(1, min(int(p.get("limit") or 10), 50))
+def _play_youtube_episode(sh, episode_sel, player_name):
     eps = yt_episodes(sh)
-    return {"entree": sh["name"], "nombre": len(eps),
-            "episodes": [{"n": e["n"], "titre": e["titre"], "duree": mmss(e["duree"])} for e in eps[:limit]]}
-
-
-def r_yt_play(p):
-    sh = get_show(p.get("show"))
-    eps = yt_episodes(sh)
-    sel = (p.get("episode") or "1").strip()
-    ep = eps[int(sel) - 1] if sel.isdigit() and 1 <= int(sel) <= len(eps) else (None if sel.isdigit() else find(sel, eps, key="titre"))
+    sel = (episode_sel or "1").strip()
+    ep = (eps[int(sel) - 1] if sel.isdigit() and 1 <= int(sel) <= len(eps)
+          else (None if sel.isdigit() else find(sel, eps, key="title")))
     if not ep:
         raise UserError(f"Épisode « {sel} » introuvable dans {sh['name']}.")
-    pl = yt_play(ep["id"], ep["titre"], p.get("player"))
-    return {"lecture": ep["titre"], "entree": sh["name"], "lecteur": pl["name"]}
+    pl = yt_play(ep["id"], ep["title"], player_name)
+    _mark_heard("youtube", sh["name"], ep["id"])
+    _log_play("youtube", ep["title"], pl["name"])
+    return {"say": _say_playing(ep["title"], pl["name"]), "playing": ep["title"], "show": sh["name"],
+            "player": pl["name"], "source": "youtube"}
 
 
-def r_yt_search(p):
-    q = (p.get("q") or "").strip()
-    if not q:
-        raise UserError("Que faut-il chercher sur YouTube ?")
+def _play_youtube_search(what, player_name):
+    data = json.loads(ytdlp(["--flat-playlist", "-J", f"ytsearch1:{what}"]))
+    e = next(iter(data.get("entries") or []), None)
+    if not e:
+        raise UserError(f"Je ne trouve rien, ni dans tes stations, ta musique ou tes abonnements, ni sur "
+                        f"YouTube, pour « {what} ».")
+    title = e.get("title") or what
+    pl = yt_play(e["id"], title, player_name)
+    _log_play("youtube", title, pl["name"])
+    return {"say": f"Je ne trouve pas « {what} » dans tes stations, ta musique ou tes abonnements ; "
+                   f"je mets une vidéo trouvée sur YouTube : {title}.",
+            "playing": title, "player": pl["name"], "source": "youtube-search"}
+
+
+def _youtube_search_raw(q):
     data = json.loads(ytdlp(["--flat-playlist", "-J", f"ytsearch10:{q}"]))
-    res = [{"n": i, "titre": e.get("title"), "chaine": e.get("channel") or e.get("uploader"),
-            "duree": mmss(e.get("duration")), "id": e.get("id")}
-           for i, e in enumerate((x for x in data.get("entries") or [] if x.get("id")), 1)]
+    return [{"name": e.get("title"), "channel": e.get("channel") or e.get("uploader"),
+             "duration": mmss(e.get("duration")), "id": e.get("id")}
+            for e in (data.get("entries") or []) if e.get("id")]
+
+
+def _find_internet(query):
+    if not query:
+        raise UserError("Que faut-il chercher ?")
+    results = []
+    try:
+        results += [{"kind": "podcast", **r} for r in _podcast_search_raw(query)]
+    except UserError:
+        pass
+    try:
+        results += [{"kind": "youtube", **r} for r in _youtube_search_raw(query)]
+    except UserError:
+        pass
+    for i, r in enumerate(results, 1):
+        r["n"] = i
     with _lock:
-        _yt_last[:] = res
-    return {"resultats": [{k: v for k, v in r.items() if k != "id" and v} for r in res], "nombre": len(res)}
-
-
-def r_yt_playnow(p):
-    """Joue tout de suite : numéro d'un résultat de recherche, adresse de vidéo, ou recherche."""
-    sel = (p.get("q") or "").strip()
-    if not sel:
-        raise UserError("Que faut-il jouer ?")
-    with _lock:
-        last = list(_yt_last)
-    vid, title = video_id(sel), None
-    if vid:
-        title = "YouTube"
-    elif sel.isdigit() and last and 1 <= int(sel) <= len(last):
-        vid, title = last[int(sel) - 1]["id"], last[int(sel) - 1]["titre"]
-    else:
-        data = json.loads(ytdlp(["--flat-playlist", "-J", f"ytsearch1:{sel}"]))
-        e = next(iter(data.get("entries") or []), None)
-        if not e:
-            raise UserError(f"Rien trouvé sur YouTube pour « {sel} ».")
-        vid, title = e["id"], e.get("title") or sel
-    pl = yt_play(vid, title, p.get("player"))
-    return {"lecture": title, "lecteur": pl["name"]}
-
-
-def r_yt_add(p):
-    name, source = (p.get("name") or "").strip(), (p.get("source") or "").strip()
-    if not name:
-        raise UserError("Quel nom donner à cette entrée ?")
-    source = source or name
-    flt = (p.get("filter") or ("" if source.lower().startswith("http") else name)).strip()
-    show = {"name": name, "source": source, "filter": flt}
-    _yt_eps.pop(slug(name), None)
-    n = len(yt_episodes(show))
-    if not n:
-        raise UserError(f"Aucun épisode trouvé sur YouTube pour « {source} ».")
-    save_yt_shows([s for s in yt_shows() if slug(s["name"]) != slug(name)] + [show])
-    return {"ajoute": name, "episodes": n}
-
-
-def r_yt_remove(p):
-    sh = get_show(p.get("show"))
-    save_yt_shows([s for s in yt_shows() if slug(s["name"]) != slug(sh["name"])])
-    return {"retire": sh["name"]}
+        _last_search[:] = results
+    if not results:
+        return {"say": f"Rien trouvé pour « {query} ».", "results": [], "count": 0}
+    names = ", ".join(f"{r['n']}. {r['name']}" for r in results[:8])
+    out = [{k: v for k, v in r.items() if k not in ("feed", "id")} for r in results]
+    return {"say": f"J'ai trouvé : {names}.", "results": out, "count": len(results)}
 
 
 def r_yt_menu(p):
-    """Ajoute (une fois) le favori LMS « YouTube » qui ouvre le menu des entrées sur la Radio."""
+    """Adds (once) the LMS "YouTube" favourite that opens the entries menu on the Radio."""
     url = f"http://127.0.0.1:{PORT}/yt/menu.opml"
     for it in lms(["favorites", "items", 0, 200, "want_url:1"]).get("loop_loop", []):
         if it.get("url") == url:
-            return {"favori": "déjà présent"}
+            return {"say": "Le favori YouTube existe déjà.", "favourite": "already present"}
     lms(["favorites", "add", f"url:{url}", "title:YouTube", "type:link", "hasitems:1"])
-    return {"favori": "ajouté"}
+    return {"say": "Favori YouTube ajouté.", "favourite": "added"}
 
 
-# --- menus OPML pour la Radio
+# --- OPML menus for the Radio
 def opml(title, outlines):
     body = "".join(outlines)
     return (f'<?xml version="1.0" encoding="UTF-8"?><opml version="1.0"><head><title>{xesc(title)}</title>'
@@ -932,7 +1155,7 @@ def opml_show(key):
         return opml("YouTube", [])
     items = []
     for e in yt_episodes(sh):
-        label = e["titre"] + (f" ({mmss(e['duree'])})" if e["duree"] else "")
+        label = e["title"] + (f" ({mmss(e['duration_sec'])})" if e["duration_sec"] else "")
         url = f"http://{PUBLIC_HOST}:{PORT}/yt/audio?id={e['id']}"
         items.append(f'<outline text={xattr(label)} type="audio" URL={xattr(url)}/>')
     return opml(sh["name"], items)
@@ -943,30 +1166,91 @@ def xattr(v):
     return quoteattr(str(v))
 
 
-# ---------------------------------------------------------------- serveur HTTP
+# ---------------------------------------------------------------- play / find (top level)
+def r_play(p):
+    what = (p.get("what") or "").strip()
+    if not what:
+        raise UserError("Que faut-il jouer ?")
+    player_name = p.get("player")
+
+    vid = video_id(what)
+    if vid:
+        pl = yt_play(vid, "YouTube", player_name)
+        _log_play("youtube", "YouTube", pl["name"])
+        return {"say": _say_playing("ça", pl["name"]), "playing": "YouTube", "player": pl["name"], "source": "youtube"}
+
+    st = stations()
+    preset_m = re.fullmatch(r"(?:preset|bouton|numero|n)?\s*(\d)", norm(what))
+    if preset_m:
+        f = next((s for s in st if s.get("preset") == int(preset_m.group(1))), None)
+        if f:
+            return _play_station(f, player_name)
+
+    sources = [
+        ("station", st, "name"),
+        ("music", _album_candidates(), "_label"),
+        ("podcast", all_podcasts(), "name"),
+        ("youtube", yt_shows(), "name"),
+    ]
+    res = resolve(what, sources)
+    if res["confidence"] == "none":
+        return _play_youtube_search(what, player_name)
+    if res["confidence"] == "fuzzy" and res["alternatives"]:
+        names = list(dict.fromkeys([res["match"]["name"]] + [a["name"] for a in res["alternatives"]]))
+        return {"say": "Tu veux dire " + " ou ".join(names) + " ?", "ask": True,
+                "options": [res["match"]] + res["alternatives"]}
+
+    match = res["match"]
+    if match["source"] == "station":
+        return _play_station(match["item"], player_name)
+    if match["source"] == "music":
+        return _play_album(match["item"], player_name)
+    if match["source"] == "podcast":
+        return _play_podcast_episode(match["item"], p.get("episode"), player_name)
+    return _play_youtube_episode(match["item"], p.get("episode"), player_name)
+
+
+def r_find(p):
+    query = (p.get("query") or "").strip()
+    scope = (p.get("scope") or "auto").strip().lower()
+    kind = (p.get("kind") or "albums").strip().lower()
+    if scope not in ("auto", "stations", "music", "followed", "internet"):
+        scope = "auto"
+
+    if scope == "stations":
+        return _find_stations(query)
+    if scope == "music":
+        return _find_music(query, kind)
+    if scope == "followed":
+        return _find_followed(query, p.get("show"))
+    if scope == "internet":
+        return _find_internet(query)
+
+    for fn in (lambda: _find_stations(query), lambda: _find_music(query, kind),
+               lambda: _find_followed(query, p.get("show"))):
+        res = fn()
+        if res.get("count"):
+            return res
+    try:
+        res = _find_internet(query)
+        if res.get("count"):
+            return res
+    except UserError:
+        pass
+    return {"say": f"Je n'ai rien trouvé pour « {query} »." if query else "Que faut-il chercher ?",
+            "results": [], "count": 0}
+
+
+# ---------------------------------------------------------------- HTTP server
 ROUTES = {
     "/health": lambda p: {"lms": bool(lms(["serverstatus", 0, 0]).get("version"))},
-    "/players": lambda p: {"lecteurs": [{"name": x["name"], "connecte": x["connected"]} for x in players()]},
-    "/favorites": r_favorites,
-    "/favorites/play": r_favorites_play,
-    "/music/albums": r_albums,
-    "/music/artists": r_artists,
-    "/music/genres": r_genres,
-    "/music/play": r_music_play,
-    "/podcasts": r_podcasts,
-    "/podcasts/episodes": r_episodes,
-    "/podcasts/play": r_podcast_play,
-    "/podcasts/search": r_search,
-    "/podcasts/add": r_add,
-    "/podcasts/info": r_info,
-    "/podcasts/remove": r_podcast_remove,
-    "/yt/shows": r_yt_shows,
-    "/yt/episodes": r_yt_episodes,
-    "/yt/play": r_yt_play,
-    "/yt/search": r_yt_search,
-    "/yt/playnow": r_yt_playnow,
-    "/yt/add": r_yt_add,
-    "/yt/remove": r_yt_remove,
+    "/players": lambda p: {"players": [{"name": x["name"], "connected": x["connected"]} for x in players()]},
+    "/play": r_play,
+    "/find": r_find,
+    "/my_library": r_my_library,
+    "/follow": r_follow,
+    "/unfollow": r_unfollow,
+    "/recent": r_recent,
     "/yt/menu": r_yt_menu,
 }
 
@@ -981,27 +1265,28 @@ class Handler(BaseHTTPRequestHandler):
         params = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items() if v and v[0].strip()}
         local = self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
         if not local and path not in ("/yt/audio", "/yt/menu.opml", "/yt/show.opml"):
-            return self.reply(403, {"ok": False, "erreur": "Accès réservé au Pi."})
+            return self.reply(403, {"ok": False, "error": "Accès réservé au Pi.", "say": "Accès réservé au Pi."})
         if path in ("/yt/menu.opml", "/yt/show.opml"):
             return self.yt_opml(path, params, head)
         if path == "/yt/audio":
             return self.yt_audio(params, head)
         route = ROUTES.get(path)
         if not route:
-            return self.reply(404, {"ok": False, "erreur": f"Route inconnue : {u.path}"})
+            return self.reply(404, {"ok": False, "error": f"Route inconnue : {u.path}"})
         try:
             self.reply(200, {"ok": True, **route(params)})
         except UserError as e:
-            self.reply(200, {"ok": False, "erreur": str(e)})
+            self.reply(200, {"ok": False, "say": str(e), "error": str(e)})
         except Exception as e:  # noqa: BLE001
-            self.reply(500, {"ok": False, "erreur": f"Erreur interne : {e!r}"})
+            self.reply(500, {"ok": False, "say": "Il y a eu un problème technique.",
+                             "error": f"internal error: {e!r}"})
 
     def yt_opml(self, path, params, head):
         try:
-            text = opml_menu() if path == "/yt/menu.opml" else opml_show(params.get("show"))
+            text_ = opml_menu() if path == "/yt/menu.opml" else opml_show(params.get("show"))
         except UserError as e:
-            text = opml("YouTube", [f'<outline text={xattr("Erreur : " + str(e))}/>'])
-        body = text.encode()
+            text_ = opml("YouTube", [f'<outline text={xattr("Erreur : " + str(e))}/>'])
+        body = text_.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/x-opml; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -1010,13 +1295,13 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def yt_audio(self, params, head):
-        # Réencodage en MP3 (voir ffmpeg_audio) : le DASH/AAC fragmenté de YouTube n'est pas
-        # décodé par les Squeezebox (0 Kbps affiché, aucun son). Le flux résultant n'étant pas
-        # pré-dimensionné, les lecteurs ne peuvent pas s'y positionner (pas de Content-Length/Range).
+        # Re-encoded to MP3 (see ffmpeg_audio): YouTube's fragmented DASH/AAC isn't decoded by
+        # Squeezebox players (shows 0 Kbps, no sound). The resulting stream isn't pre-sized, so
+        # players can't seek within it (no Content-Length/Range).
         try:
             proc, first = yt_audio_source(params.get("id"))
         except (UserError, IndexError) as e:
-            return self.reply(502, {"ok": False, "erreur": str(e)})
+            return self.reply(502, {"ok": False, "error": str(e)})
         self.send_response(200)
         self.send_header("Content-Type", "audio/mpeg")
         self.end_headers()
@@ -1048,6 +1333,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"lms-tools sur http://{LISTEN}:{PORT} -> {LMS_URL}", flush=True)
+    print(f"lms-tools on http://{LISTEN}:{PORT} -> {LMS_URL}", flush=True)
     threading.Thread(target=migrate_own_feeds, daemon=True).start()
     ThreadingHTTPServer((LISTEN, PORT), Handler).serve_forever()

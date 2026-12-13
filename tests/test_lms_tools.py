@@ -1,6 +1,6 @@
-"""Tests hors ligne de lms-tools : LMS, YouTube et les annuaires sont simulés.
+"""Offline tests for lms-tools: LMS, YouTube, and the directories are all simulated.
 
-Lancer depuis la racine du dépôt :  python3 -m unittest discover -s tests -v
+Run from the repo root:  python3 -m unittest discover -s tests -v
 """
 import io
 import json
@@ -22,7 +22,7 @@ PRESETS = [{"URL": "http://icecast.radiofrance.fr/fip-hifi.aac", "type": "audio"
 RSS = b"""<?xml version="1.0"?><rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" version="2.0"><channel>
 <title>Les pieds sur terre</title><itunes:author>France Culture</itunes:author><description>Reportages.</description>
 <item><title>Ancien</title><pubDate>Mon, 01 Dec 2026 10:00:00 +0100</pubDate><enclosure url="https://media.radiofrance-podcast.net/a.mp3"/></item>
-<item><title>R\xc3\xa9cent</title><pubDate>Fri, 12 Dec 2026 10:00:00 +0100</pubDate><enclosure url="https://media.radiofrance-podcast.net/b.mp3"/></item>
+<item><title>R\xc3\xa9cent sur Nietzsche</title><pubDate>Fri, 12 Dec 2026 10:00:00 +0100</pubDate><enclosure url="https://media.radiofrance-podcast.net/b.mp3"/></item>
 </channel></rss>"""
 YT_SEARCH = {"entries": [
     {"id": "Z5XOwaZkuZ0", "title": "Enigmes et aventures : « Flic-Flac » (Les pièces policières du lundi soir) - Single",
@@ -51,6 +51,8 @@ class FakeLMS:
             return {"albums_loop": [{"id": 10, "album": "Kind of Blue", "artist": "Miles Davis", "year": "1959"}]}
         if c == "artists":
             return {"artists_loop": [{"id": 5, "artist": "Miles Davis"}]}
+        if c == "genres":
+            return {"genres_loop": [{"id": 1, "genre": "Jazz"}]}
         return {}
 
     def played(self):
@@ -69,50 +71,168 @@ class Base(unittest.TestCase):
                                 "feed": "http://127.0.0.1:9080/feed?url=https://radiofrance-podcast.net/p.xml"}]
         t._yt_eps.clear()
         t._yt_urls.clear()
+        t._last_search[:] = []
+        for f in (t.HISTORY_FILE, t.SEEN_FILE, t.HEARD_FILE):
+            if os.path.exists(f):
+                os.remove(f)
 
     def tearDown(self):
         t.lms, t.http_get, t.ytdlp, t.lms_feeds = self._saved
 
 
-class TestStations(Base):
-    def test_presets_listed_without_codec_suffix(self):
-        self.assertEqual(t.r_favorites({})["stations"], ["FIP", "France Inter"])
+class TestResolve(unittest.TestCase):
+    def test_exact_match_wins(self):
+        sources = [("station", [{"name": "France Inter"}], "name"),
+                   ("music", [{"name": "France Culture"}], "name")]
+        res = t.resolve("France Inter", sources)
+        self.assertEqual(res["confidence"], "exact")
+        self.assertEqual(res["match"]["source"], "station")
 
-    def test_play_by_name_and_by_preset_number(self):
-        t.r_favorites_play({"name": "france inter"})
-        t.r_favorites_play({"name": "preset 1"})
+    def test_close_fuzzy_scores_ask(self):
+        sources = [("podcast", [{"name": "La Terre au carre"}], "name"),
+                   ("youtube", [{"name": "La Terre au carree"}], "name")]
+        res = t.resolve("La Terre au carr", sources)
+        self.assertEqual(res["confidence"], "fuzzy")
+        self.assertTrue(res["alternatives"])
+
+    def test_no_match_at_all(self):
+        res = t.resolve("quelque chose de completement different", [("station", [{"name": "France Inter"}], "name")])
+        self.assertEqual(res["confidence"], "none")
+        self.assertIsNone(res["match"])
+
+
+class TestPlay(Base):
+    def test_play_station_by_name_and_preset_number(self):
+        t.r_play({"what": "france inter"})
+        t.r_play({"what": "preset 1"})
         urls = [c[2] for c in self.lms.played()]
         self.assertEqual(urls, ["http://icecast.radiofrance.fr/franceinter-hifi.aac",
                                 "http://icecast.radiofrance.fr/fip-hifi.aac"])
 
     def test_disconnected_player_is_refused(self):
         with self.assertRaises(t.UserError):
-            t.r_favorites_play({"name": "fip", "player": "cinema"})
+            t.r_play({"what": "fip", "player": "cinema"})
 
-
-class TestMusic(Base):
     def test_play_album_fuzzy(self):
-        self.assertEqual(t.r_music_play({"album": "kind of blu"})["lecture"], "Kind of Blue")
+        r = t.r_play({"what": "kind of blu"})
+        self.assertEqual(r["playing"], "Kind of Blue")
         self.assertIn(["playlistcontrol", "cmd:load", "album_id:10"], self.lms.played())
 
+    def test_play_podcast_latest_episode(self):
+        r = t.r_play({"what": "pieds sur terre"})
+        self.assertEqual(r["playing"], "Récent sur Nietzsche")
 
-class TestPodcasts(Base):
-    def test_relayed_feed_is_listed_once_by_original_url(self):
-        self.assertEqual(t.all_podcasts()[0]["feed"], "https://radiofrance-podcast.net/p.xml")
+    def test_play_podcast_episode_by_number(self):
+        r = t.r_play({"what": "pieds sur terre", "episode": "2"})
+        self.assertEqual(r["playing"], "Ancien")
 
-    def test_radiofrance_feed_read_through_podrelay(self):
-        self.assertTrue(t.feed_url("https://radiofrance-podcast.net/p.xml").startswith("http://127.0.0.1:9080/feed?url="))
-        self.assertEqual(t.feed_url("https://feed.ausha.co/x"), "https://feed.ausha.co/x")
+    def test_play_youtube_episode(self):
+        r = t.r_play({"what": "enigmes et aventures", "episode": "mauvais contact"})
+        self.assertEqual(r["playing"], "Mauvais contact")
 
-    def test_latest_episode_first_and_played(self):
-        eps = t.r_episodes({"podcast": "pieds sur terre"})["episodes"]
-        self.assertEqual(eps[0]["titre"], "Récent")
-        self.assertEqual(t.r_podcast_play({"podcast": "pieds"})["lecture"], "Récent")
+    def test_play_falls_back_to_youtube_search(self):
+        r = t.r_play({"what": "une chanson completement inconnue de nulle part"})
+        self.assertEqual(r["source"], "youtube-search")
+        self.assertEqual(r["playing"], YT_SEARCH["entries"][0]["title"])
 
-    def test_info_strips_html(self):
-        info = t.r_info({"podcast": "pieds sur terre"})
-        self.assertEqual(info["auteur"], "France Culture")
-        self.assertTrue(info["suivi"])
+    def test_play_youtube_url_directly(self):
+        r = t.r_play({"what": "https://www.youtube.com/watch?v=Z5XOwaZkuZ0"})
+        self.assertTrue(self.lms.played()[-1][2].endswith("id=Z5XOwaZkuZ0"))
+        self.assertEqual(r["source"], "youtube")
+
+    def test_play_logs_history(self):
+        t.r_play({"what": "france inter"})
+        recent = t.r_recent({})["recent"]
+        self.assertEqual(recent[0]["name"], "France Inter")
+        self.assertEqual(recent[0]["player"], "Radio")
+
+
+class TestFind(Base):
+    def test_find_stations(self):
+        r = t.r_find({"scope": "stations", "query": "fip"})
+        self.assertEqual(r["results"][0]["name"], "FIP")
+
+    def test_find_music_albums(self):
+        r = t.r_find({"scope": "music", "query": "kind of blue"})
+        self.assertEqual(r["results"][0]["album"], "Kind of Blue")
+
+    def test_find_music_composers(self):
+        r = t.r_find({"scope": "music", "kind": "composers"})
+        self.assertIn("Miles Davis", r["results"][0]["name"])
+
+    def test_find_followed_episode_by_topic(self):
+        r = t.r_find({"scope": "followed", "query": "nietzsche"})
+        self.assertEqual(r["count"], 1)
+        self.assertEqual(r["results"][0]["show"], "Les pieds sur terre")
+
+    def test_find_followed_lists_all_episodes_of_one_show(self):
+        r = t.r_find({"scope": "followed", "show": "pieds sur terre"})
+        self.assertEqual(r["count"], 2)
+
+    def test_find_internet_merges_podcast_and_youtube(self):
+        t.http_get = lambda url, timeout=20: json.dumps(
+            {"results": [{"collectionName": "Avec philosophie", "artistName": "France Culture",
+                          "feedUrl": "https://radiofrance-podcast.net/phi.xml"}]}).encode()
+        r = t.r_find({"scope": "internet", "query": "philosophie"})
+        kinds = {x["kind"] for x in r["results"]}
+        self.assertEqual(kinds, {"podcast", "youtube"})
+
+    def test_find_auto_tries_stations_first(self):
+        r = t.r_find({"query": "fip"})
+        self.assertEqual(r["results"][0]["name"], "FIP")
+
+
+class TestMyLibrary(Base):
+    def test_followed_lists_podcasts_and_youtube(self):
+        r = t.r_my_library({})
+        self.assertIn("Les pieds sur terre", r["followed"])
+        self.assertIn("Énigmes et aventures", r["followed"])
+
+    def test_unheard_then_heard_after_playing(self):
+        before = t.r_my_library({"what": "unheard", "kind": "podcast"})["unheard"]
+        self.assertEqual(len(before), 2)
+        t.r_play({"what": "pieds sur terre"})
+        after = t.r_my_library({"what": "unheard", "kind": "podcast"})["unheard"]
+        self.assertEqual(len(after), 1)
+
+    def test_new_is_empty_on_second_check(self):
+        first = t.r_my_library({"what": "new", "kind": "podcast"})["new"]
+        self.assertEqual(len(first), 2)
+        second = t.r_my_library({"what": "new", "kind": "podcast"})["new"]
+        self.assertEqual(second, [])
+
+
+class TestFollowUnfollow(Base):
+    def test_follow_podcast_from_search_result(self):
+        t.http_get = lambda url, timeout=20: (
+            json.dumps({"results": [{"collectionName": "Avec philosophie", "artistName": "France Culture",
+                                     "feedUrl": "https://radiofrance-podcast.net/phi.xml"}]}).encode()
+            if "itunes" in url else RSS)
+        saved_add = t.lms_add_feed
+        t.lms_add_feed = lambda feed: feed
+        try:
+            t.r_find({"scope": "internet", "query": "philosophie"})
+            r = t.r_follow({"what": "1"})
+        finally:
+            t.lms_add_feed = saved_add
+        self.assertEqual(r["followed"], "Avec philosophie")
+
+    def test_follow_youtube_entry(self):
+        r = t.r_follow({"what": "Test", "kind": "youtube", "source": "https://www.youtube.com/playlist?list=PLx"})
+        self.assertEqual(r["followed"], "Test")
+        self.assertIn("Test", t.r_my_library({"what": "followed", "kind": "youtube"})["followed"])
+
+    def test_unfollow_requires_confirmation(self):
+        asked = t.r_unfollow({"what": "pieds sur terre"})
+        self.assertTrue(asked.get("ask"))
+        self.assertIn("Les pieds sur terre", t.r_my_library({})["followed"])
+        saved_remove = t.lms_remove_feed
+        t.lms_remove_feed = lambda feed, name: None
+        try:
+            done = t.r_unfollow({"what": "pieds sur terre", "confirm": "true"})
+        finally:
+            t.lms_remove_feed = saved_remove
+        self.assertEqual(done["removed"], "Les pieds sur terre")
 
 
 class TestLmsForm(unittest.TestCase):
@@ -143,29 +263,14 @@ class TestLmsForm(unittest.TestCase):
 
 class TestYouTube(Base):
     def test_episodes_cleaned_filtered_deduplicated(self):
-        eps = t.r_yt_episodes({"show": "enigmes"})["episodes"]
-        self.assertEqual([e["titre"] for e in eps], ["Flic-Flac", "Mauvais contact"])
-        self.assertEqual(eps[0]["duree"], "1h01")
-
-    def test_play_episode_uses_lan_address(self):
-        t.r_yt_play({"show": "enigmes", "episode": "mauvais contact"})
-        self.assertEqual(self.lms.played()[-1][2], f"http://192.168.0.241:{t.PORT}/yt/audio?id=lVL0dH9iqFs")
-
-    def test_playnow_with_video_address(self):
-        t.r_yt_playnow({"q": "https://www.youtube.com/watch?v=Z5XOwaZkuZ0"})
-        self.assertTrue(self.lms.played()[-1][2].endswith("id=Z5XOwaZkuZ0"))
+        eps = t.yt_episodes(t.get_show("enigmes"))
+        self.assertEqual([e["title"] for e in eps], ["Flic-Flac", "Mauvais contact"])
 
     def test_sources(self):
         self.assertEqual(t.yt_source("abc def"), "ytsearch50:abc def")
         self.assertEqual(t.yt_source("https://www.youtube.com/@rts"), "https://www.youtube.com/@rts/videos")
         pl = "https://www.youtube.com/playlist?list=PLx"
         self.assertEqual(t.yt_source(pl), pl)
-
-    def test_add_and_remove_entry(self):
-        t.r_yt_add({"name": "Test", "source": "https://www.youtube.com/playlist?list=PLx"})
-        self.assertIn("Test", [e["nom"] for e in t.r_yt_shows({})["entrees"]])
-        t.r_yt_remove({"show": "test"})
-        self.assertNotIn("Test", [e["nom"] for e in t.r_yt_shows({})["entrees"]])
 
     def test_opml_menus(self):
         self.assertIn('type="link"', t.opml_menu())
@@ -174,11 +279,11 @@ class TestYouTube(Base):
         self.assertIn(f"http://192.168.0.241:{t.PORT}/yt/audio?id=Z5XOwaZkuZ0", show)
 
     def test_youtube_favourite_is_not_a_station(self):
-        self.assertNotIn("YouTube", t.r_favorites({})["stations"])
+        self.assertNotIn("YouTube", [s["name"] for s in t.stations()])
 
 
 class FakeFfmpeg:
-    """Simule le subprocess ffmpeg lancé par ffmpeg_audio (voir yt_audio_source)."""
+    """Simulates the ffmpeg subprocess launched by ffmpeg_audio (see yt_audio_source)."""
     def __init__(self, out=b"", err=b""):
         self.stdout = io.BytesIO(out)
         self.stderr = io.BytesIO(err)
