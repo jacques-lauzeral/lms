@@ -48,7 +48,7 @@ tools exist.
 - [ ] Listening history ("ce que j'écoutais hier", "pas encore écouté")
 - [ ] Per-room default player (currently: single global default, the Radio)
 
-## 4. Implementation — [~] code done, not yet deployed
+## 4. Implementation — [~] deployed and exposed, scenario walkthrough still open
 
 Depends on phase 2 approval (given).
 
@@ -56,15 +56,17 @@ Depends on phase 2 approval (given).
       `/play`, `/find`, `/my_library`, `/follow`, `/unfollow`, `/recent`; translated to English
       throughout except user-facing `say`/error text)
 - [x] Rewrite `homeassistant/packages/lms_tools.yaml` scripts (6 English script IDs, replacing
-      the 20 French ones)
+      the 20 French ones; entity IDs and aliases both prefixed `lms_`/"LMS - " to avoid colliding
+      with other packages' generic script names)
 - [x] Update `tests/test_lms_tools.py` to match the new routes/behaviour
 - [x] Run full test suite before deploy — 33 tests, all passing
 - [x] Deploy via `scripts/deploy.sh` (`lms-tools` then `ha`) — done 2026-12-13
-- [ ] Re-expose the 6 new scripts to Assist (manual, Home Assistant UI, **on you**) — voice tools
-      won't work until this is done; old 20 scripts are gone from Assist's exposed list already
+- [x] Re-expose the 6 new scripts to Assist — done
 - [x] Verify on the real system — `/health` ok, `/find?scope=stations`, `/my_library`, `/recent`
       all correct, old routes (e.g. `/favorites`) correctly gone
-- [ ] Voice-test against `tests/scenarios.md`, update its ✅/⚠️/❌ statuses
+- [x] Quick textual smoke test from phone — all 6 tools reachable, no errors
+- [ ] Full voice walkthrough against every row in `tests/scenarios.md`, updating its ✅/⚠️/❌
+      statuses — the smoke test exercised reachability, not each scenario's exact behaviour yet
 
 ## 5. Translation to English
 
