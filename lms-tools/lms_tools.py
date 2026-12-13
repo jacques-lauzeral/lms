@@ -41,7 +41,6 @@ import time
 import threading
 import unicodedata
 import urllib.parse
-import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape as xesc
@@ -67,6 +66,7 @@ UA = "lms-tools/1.0"
 # Adresse sous laquelle les lecteurs joignent ce service (épisodes YouTube). LISTEN=0.0.0.0 pour le réseau local.
 PUBLIC_HOST = os.environ.get("PUBLIC_HOST", "127.0.0.1")
 YTDLP = os.environ.get("YTDLP", "yt-dlp")
+FFMPEG = os.environ.get("FFMPEG", "ffmpeg")
 YT_SHOWS = os.path.join(STATE_DIR, "youtube.json")
 YT_DEFAULT = [{"name": "Énigmes et aventures", "source": "Enigmes et aventures pièces policières",
                "filter": "Enigmes et aventures"}]
@@ -780,6 +780,29 @@ def yt_audio_url(vid, fresh=False):
     return url
 
 
+def ffmpeg_audio(src):
+    """Réencode en MP3 l'audio DASH/AAC fragmenté de YouTube, que les Squeezebox ne décodent pas."""
+    return subprocess.Popen(
+        [FFMPEG, "-nostdin", "-loglevel", "error", "-user_agent", "Mozilla/5.0",
+         "-reconnect", "1", "-reconnect_streamed", "1", "-rw_timeout", "15000000",
+         "-i", src, "-vn", "-f", "mp3", "-codec:a", "libmp3lame", "-b:a", "128k", "-"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def yt_audio_source(vid):
+    """Résout l'audio YouTube en flux MP3 (voir ffmpeg_audio) ; réessaie une fois avec une adresse fraîche."""
+    err = "échec"
+    for attempt in (0, 1):
+        src = yt_audio_url(vid, fresh=attempt == 1)
+        proc = ffmpeg_audio(src)
+        first = proc.stdout.read(4096)
+        if first:
+            return proc, first
+        err = proc.stderr.read().decode(errors="replace").strip() or err
+        proc.wait(timeout=5)
+    raise UserError(f"ffmpeg : {err[-300:]}")
+
+
 def yt_play(vid, title, player):
     pl = get_player(player)
     lms(["playlist", "play", f"http://{PUBLIC_HOST}:{PORT}/yt/audio?id={vid}", title], pl["id"])
@@ -987,37 +1010,30 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def yt_audio(self, params, head):
-        vid = params.get("id")
-        for attempt in (0, 1):
-            try:
-                src = yt_audio_url(vid, fresh=attempt == 1)
-                hdrs = {"User-Agent": "Mozilla/5.0"}
-                if self.headers.get("Range"):
-                    hdrs["Range"] = self.headers["Range"]
-                r = urllib.request.urlopen(urllib.request.Request(src, headers=hdrs), timeout=30)
-                break
-            except urllib.error.HTTPError as e:
-                if attempt == 0 and e.code in (403, 410):
-                    continue  # adresse expirée : on la redemande
-                return self.reply(502, {"ok": False, "erreur": f"YouTube : {e}"})
-            except (UserError, OSError, IndexError) as e:
-                return self.reply(502, {"ok": False, "erreur": str(e)})
-        with r:
-            self.send_response(r.status)
-            for h in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
-                if r.headers.get(h):
-                    self.send_header(h, r.headers[h])
-            self.end_headers()
-            if head:
-                return
-            try:
-                while True:
-                    chunk = r.read(65536)
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+        # Réencodage en MP3 (voir ffmpeg_audio) : le DASH/AAC fragmenté de YouTube n'est pas
+        # décodé par les Squeezebox (0 Kbps affiché, aucun son). Le flux résultant n'étant pas
+        # pré-dimensionné, les lecteurs ne peuvent pas s'y positionner (pas de Content-Length/Range).
+        try:
+            proc, first = yt_audio_source(params.get("id"))
+        except (UserError, IndexError) as e:
+            return self.reply(502, {"ok": False, "erreur": str(e)})
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/mpeg")
+        self.end_headers()
+        if head:
+            proc.terminate()
+            return
+        try:
+            self.wfile.write(first)
+            while True:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            proc.terminate()
 
     def reply(self, code, obj):
         body = json.dumps(obj, ensure_ascii=False).encode()

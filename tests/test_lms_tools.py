@@ -68,6 +68,7 @@ class Base(unittest.TestCase):
         t.lms_feeds = lambda: [{"name": "Les pieds sur terre",
                                 "feed": "http://127.0.0.1:9080/feed?url=https://radiofrance-podcast.net/p.xml"}]
         t._yt_eps.clear()
+        t._yt_urls.clear()
 
     def tearDown(self):
         t.lms, t.http_get, t.ytdlp, t.lms_feeds = self._saved
@@ -174,6 +175,47 @@ class TestYouTube(Base):
 
     def test_youtube_favourite_is_not_a_station(self):
         self.assertNotIn("YouTube", t.r_favorites({})["stations"])
+
+
+class FakeFfmpeg:
+    """Simule le subprocess ffmpeg lancé par ffmpeg_audio (voir yt_audio_source)."""
+    def __init__(self, out=b"", err=b""):
+        self.stdout = io.BytesIO(out)
+        self.stderr = io.BytesIO(err)
+        self.terminated = False
+
+    def terminate(self):
+        self.terminated = True
+
+    def wait(self, timeout=None):
+        pass
+
+
+class TestYouTubeAudio(Base):
+    def setUp(self):
+        super().setUp()
+        self._saved_ffmpeg = t.ffmpeg_audio
+
+    def tearDown(self):
+        t.ffmpeg_audio = self._saved_ffmpeg
+        super().tearDown()
+
+    def test_transcoded_to_mp3(self):
+        t.ffmpeg_audio = lambda src: FakeFfmpeg(out=b"MP3DATA")
+        proc, first = t.yt_audio_source("lVL0dH9iqFs")
+        self.assertEqual(first, b"MP3DATA")
+
+    def test_retries_once_with_fresh_url_then_fails(self):
+        attempts = []
+
+        def fake(src):
+            attempts.append(src)
+            return FakeFfmpeg(out=b"", err=b"403 Forbidden")
+
+        t.ffmpeg_audio = fake
+        with self.assertRaises(t.UserError):
+            t.yt_audio_source("lVL0dH9iqFs")
+        self.assertEqual(len(attempts), 2)
 
 
 if __name__ == "__main__":
