@@ -59,12 +59,11 @@ Depends on phase 2 approval (given).
       the 20 French ones)
 - [x] Update `tests/test_lms_tools.py` to match the new routes/behaviour
 - [x] Run full test suite before deploy — 33 tests, all passing
-- [ ] Deploy via `scripts/deploy.sh` (`lms-tools` then `ha`) — **holding for explicit go-ahead**:
-      this restarts the live Home Assistant container and replaces all 20 exposed scripts with 6
-      new ones
-- [ ] Re-expose the 6 new scripts to Assist (manual, Home Assistant UI) — required after deploy,
-      voice tools won't work until this is done
-- [ ] Verify on the real system (curl, `journalctl -u lms-tools`, LMS JSON-RPC player state)
+- [x] Deploy via `scripts/deploy.sh` (`lms-tools` then `ha`) — done 2026-12-13
+- [ ] Re-expose the 6 new scripts to Assist (manual, Home Assistant UI, **on you**) — voice tools
+      won't work until this is done; old 20 scripts are gone from Assist's exposed list already
+- [x] Verify on the real system — `/health` ok, `/find?scope=stations`, `/my_library`, `/recent`
+      all correct, old routes (e.g. `/favorites`) correctly gone
 - [ ] Voice-test against `tests/scenarios.md`, update its ✅/⚠️/❌ statuses
 
 ## 5. Translation to English
