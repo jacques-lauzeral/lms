@@ -20,7 +20,7 @@ These bypass lms-tools entirely; listed for completeness since they're part of t
 |---|---|---|
 | « Relance la radio » / « Remets la radio » | *(plays)* « C'est reparti » | ✅ |
 | « Qu'est-ce qui passe sur la radio ? » | « Sur la radio : *titre*, *artiste*. » | ✅ |
-| « Mets en pause » / « Coupe le son » | — | ❓ to verify — likely a Home Assistant built-in media_player intent, not lms-tools; not yet confirmed by voice |
+| « Mets en pause » / « Coupe le son » | — | ❌ through the AI pipeline (2026-12-28): the Radio's media player isn't exposed to Assist, so no built-in intent applies — see "Playback control" below |
 
 ## Stations / presets
 
@@ -72,6 +72,27 @@ These bypass lms-tools entirely; listed for completeness since they're part of t
 | « Joue tout de suite la vidéo sur les trous noirs » | plays the first match immediately, without saving it | ✅ |
 | « Ajoute la chaîne de [X] à mes émissions YouTube » | « C'est ajouté. » | ✅ |
 | « Enlève Énigmes et aventures de mes émissions » | Should ask confirmation, then act | ⚠️ — same soft-confirmation gap as podcasts |
+
+## Playback control (volume, pause, stop, what's playing)
+
+Found by a live test on 2026-12-28 (phone, Google AI pipeline): no tool covers any of these, so
+the model improvises — it re-played France Culture, called `recent`, then apologised as if it
+couldn't reach the Radio; "stop" sent to `play` started a YouTube search and played a song called
+"Stop". Design: `docs/control-tool-design.md`.
+
+| Utterance | Expected answer | Status |
+|---|---|---|
+| « Baisse le son » / « Moins fort » / « C'est trop fort » | « J'ai baissé le son. » *(one step down)* | ❌ — model said it couldn't find the player |
+| « Baisse le volume de la radio au minimum » | « Le son est au minimum. » *(volume 0)* | ❌ — same; tested twice, with and without "radio" |
+| « Monte le son » / « Plus fort » | « J'ai monté le son. » | ❌ |
+| « Mets le son à moitié » / « Mets le volume à 30 » | « Le son est à 30. » | ❌ |
+| « Coupe le son » / « Remets le son » | « C'est coupé. » / « Le son est revenu. » | ❌ |
+| « Mets en pause » / « Reprends » | « En pause. » / « C'est reparti. » | ❌ |
+| « Arrête la radio » / « Stop » | « J'arrête. » *(stops, Radio goes to standby)* | ❌ — "stop" is sent to `play` and plays a YouTube song called "Stop" |
+| « Passe au suivant » (during an album) | « Morceau suivant : *titre*. » | ❌ |
+| « Passe au suivant » (during a live station) | « C'est une radio en direct, il n'y a pas de suivant. » | ❌ |
+| « Qu'est-ce qui passe ? » / « C'est quoi cette musique ? » | « Sur la radio : France Culture, *titre de l'émission*. » | ❌ through the AI pipeline (only the local fixed phrase above works) |
+| « Baisse le son » while nothing is playing / Radio in standby | « La radio est éteinte. » *(volume still changed, Radio not woken)* | ❌ |
 
 ## Cross-cutting (context, memory, rooms)
 

@@ -76,6 +76,18 @@ Depends on phase 2 approval (given).
 - [ ] Full voice walkthrough against every row in `tests/scenarios.md`, updating its ✅/⚠️/❌
       statuses — the smoke test exercised reachability, not each scenario's exact behaviour yet
 
+## 4b. Playback control tool — [~] design written, awaiting approval
+
+Found by a live phone test on 2026-12-28: "the assistant can't reach the radio" was the model
+covering for a missing capability (volume/pause/stop/skip/status), not a connection problem.
+Also: Google AI TTS free quota (10/day) made replies hang ~2 min → phone pipeline TTS to be set to none (HA UI, by the user).
+
+- [x] Scenarios added to `tests/scenarios.md` ("Playback control")
+- [x] Design: `docs/control-tool-design.md`
+- [ ] User approval of the 4 open decisions
+- [ ] Implement `/control` + `play` safety net + tests
+- [ ] Deploy, expose `script.lms_control`, voice-test every row
+
 ## 5. Translation to English
 
 Mechanical pass, partly folded into phase 4 (anything rewritten there is written in English
