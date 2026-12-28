@@ -80,7 +80,7 @@ Depends on phase 2 approval (given).
 
 Found by a live phone test on 2026-12-28: "the assistant can't reach the radio" was the model
 covering for a missing capability (volume/pause/stop/skip/status), not a connection problem.
-Also: Google AI TTS free quota (10/day) made replies hang ~2 min → phone pipeline TTS to be set to none (HA UI, by the user).
+Also: Google AI TTS free quota (10/day) made replies hang ~2 min → Google AI pipeline TTS switched to local Piper (fr_FR-siwis-medium, Wyoming 127.0.0.1:10200).
 
 - [x] Scenarios added to `tests/scenarios.md` ("Playback control")
 - [x] Design: `docs/control-tool-design.md`
