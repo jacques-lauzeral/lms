@@ -82,7 +82,7 @@ couldn't reach the Radio; "stop" sent to `play` started a YouTube search and pla
 
 | Utterance | Expected answer | Status |
 |---|---|---|
-| « Baisse le son » / « Moins fort » / « C'est trop fort » | « J'ai baissé le son. » *(one step down)* | ❌ — model said it couldn't find the player |
+| « Baisse le son » / « Moins fort » / « C'est trop fort » | « J'ai baissé le son. » *(one step down)* | ✅ — « moins fort » voice-tested 2026-12-28 |
 | « Baisse le volume de la radio au minimum » | « Le son est au minimum. » *(volume 0)* | ✅ — voice-tested 2026-12-28 |
 | « Monte le son » / « Plus fort » | « J'ai monté le son. » | ✅ — « plus fort » voice-tested 2026-12-28 |
 | « Mets le son à moitié » / « Mets le volume à 30 » | « Le son est à 30. » | ✅ — voice-tested 2026-12-28 (« monte le volume à 25 % ») |
