@@ -90,7 +90,7 @@ so STT is back on Google; Whisper stays installed as a manual fallback.
 - [x] Implement `/control` + `play` safety net + tests (49 tests passing)
 - [x] Deploy, expose `script.lms_control`, voice-test (volume min/25, pause, resume, standby, status)
 - [x] Voice-test mute/unmute, « plus fort », « passe au suivant » on a station
-- [ ] Voice-test « passe au suivant » during an album
+- [x] Voice-test « passe au suivant » during an album (plus previous, « passe deux morceaux »)
 
 ## 5. Translation to English
 

@@ -89,7 +89,7 @@ couldn't reach the Radio; "stop" sent to `play` started a YouTube search and pla
 | « Coupe le son » / « Remets le son » | « C'est coupé. » / « Le son est revenu. » | ✅ — voice-tested 2026-12-28 |
 | « Mets en pause » / « Reprends » | « En pause. » / « C'est reparti. » | ✅ — « reprends » voice-tested 2026-12-28 |
 | « Arrête la radio » / « Stop » | « J'arrête. » *(stops, Radio goes to standby)* | ✅ — « arrête la radio » → standby, « arrête le programme en cours » → pause; voice-tested 2026-12-28 |
-| « Passe au suivant » (during an album) | « Morceau suivant : *titre*. » | ❌ |
+| « Passe au suivant » (during an album) | « Morceau suivant : *titre*. » | ✅ — voice-tested 2026-12-28, incl. previous and « passe deux morceaux » (two parallel next calls, titles correct) |
 | « Passe au suivant » (during a live station) | « C'est une radio en direct, il n'y a pas de suivant. » | ✅ — voice-tested 2026-12-28 |
 | « Qu'est-ce qui passe ? » / « C'est quoi cette musique ? » | « Sur la radio : France Culture, *titre de l'émission*. » | ✅ — voice-tested 2026-12-28 |
 | « Baisse le son » while nothing is playing / Radio in standby | « La radio est éteinte. » *(volume still changed, Radio not woken)* | ❌ |
