@@ -76,17 +76,19 @@ Depends on phase 2 approval (given).
 - [ ] Full voice walkthrough against every row in `tests/scenarios.md`, updating its ✅/⚠️/❌
       statuses — the smoke test exercised reachability, not each scenario's exact behaviour yet
 
-## 4b. Playback control tool — [~] design written, awaiting approval
+## 4b. Playback control tool — [x] deployed and voice-tested
 
 Found by a live phone test on 2026-12-28: "the assistant can't reach the radio" was the model
 covering for a missing capability (volume/pause/stop/skip/status), not a connection problem.
 Also: Google AI TTS free quota (10/day) made replies hang ~2 min → Google AI pipeline TTS switched to local Piper (fr_FR-siwis-medium, Wyoming 127.0.0.1:10200).
+Google STT then failed with 503 (overloaded) → STT switched to local Whisper (Wyoming 127.0.0.1:10300).
 
 - [x] Scenarios added to `tests/scenarios.md` ("Playback control")
 - [x] Design: `docs/control-tool-design.md`
-- [ ] User approval of the 4 open decisions
-- [ ] Implement `/control` + `play` safety net + tests
-- [ ] Deploy, expose `script.lms_control`, voice-test every row
+- [x] User approval of the 4 open decisions
+- [x] Implement `/control` + `play` safety net + tests (49 tests passing)
+- [x] Deploy, expose `script.lms_control`, voice-test (volume min/25, pause, resume, standby, status)
+- [ ] Voice-test the remaining rows (mute, next/previous, volume up/down steps)
 
 ## 5. Translation to English
 

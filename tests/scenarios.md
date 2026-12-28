@@ -83,15 +83,15 @@ couldn't reach the Radio; "stop" sent to `play` started a YouTube search and pla
 | Utterance | Expected answer | Status |
 |---|---|---|
 | « Baisse le son » / « Moins fort » / « C'est trop fort » | « J'ai baissé le son. » *(one step down)* | ❌ — model said it couldn't find the player |
-| « Baisse le volume de la radio au minimum » | « Le son est au minimum. » *(volume 0)* | ❌ — same; tested twice, with and without "radio" |
+| « Baisse le volume de la radio au minimum » | « Le son est au minimum. » *(volume 0)* | ✅ — voice-tested 2026-12-28 |
 | « Monte le son » / « Plus fort » | « J'ai monté le son. » | ❌ |
-| « Mets le son à moitié » / « Mets le volume à 30 » | « Le son est à 30. » | ❌ |
+| « Mets le son à moitié » / « Mets le volume à 30 » | « Le son est à 30. » | ✅ — voice-tested 2026-12-28 (« monte le volume à 25 % ») |
 | « Coupe le son » / « Remets le son » | « C'est coupé. » / « Le son est revenu. » | ❌ |
-| « Mets en pause » / « Reprends » | « En pause. » / « C'est reparti. » | ❌ |
-| « Arrête la radio » / « Stop » | « J'arrête. » *(stops, Radio goes to standby)* | ❌ — "stop" is sent to `play` and plays a YouTube song called "Stop" |
+| « Mets en pause » / « Reprends » | « En pause. » / « C'est reparti. » | ✅ — « reprends » voice-tested 2026-12-28 |
+| « Arrête la radio » / « Stop » | « J'arrête. » *(stops, Radio goes to standby)* | ✅ — « arrête la radio » → standby, « arrête le programme en cours » → pause; voice-tested 2026-12-28 |
 | « Passe au suivant » (during an album) | « Morceau suivant : *titre*. » | ❌ |
 | « Passe au suivant » (during a live station) | « C'est une radio en direct, il n'y a pas de suivant. » | ❌ |
-| « Qu'est-ce qui passe ? » / « C'est quoi cette musique ? » | « Sur la radio : France Culture, *titre de l'émission*. » | ❌ through the AI pipeline (only the local fixed phrase above works) |
+| « Qu'est-ce qui passe ? » / « C'est quoi cette musique ? » | « Sur la radio : France Culture, *titre de l'émission*. » | ✅ — voice-tested 2026-12-28 |
 | « Baisse le son » while nothing is playing / Radio in standby | « La radio est éteinte. » *(volume still changed, Radio not woken)* | ❌ |
 
 ## Cross-cutting (context, memory, rooms)
