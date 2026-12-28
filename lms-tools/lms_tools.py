@@ -220,14 +220,15 @@ def players():
             for p in res.get("players_loop", [])]
 
 
-def get_player(name):
+def get_player(name, wake=True):
     ps = players()
     p = find(name or DEFAULT_PLAYER, ps)
     if not p:
         raise UserError(f"Lecteur « {name or DEFAULT_PLAYER} » inconnu. Lecteurs : {names_list(ps)}.")
     if not p["connected"]:
         raise UserError(f"Le lecteur {p['name']} n'est pas connecté à LMS (appareil éteint ou hors réseau).")
-    lms(["power", 1], p["id"])
+    if wake:
+        lms(["power", 1], p["id"])
     return p
 
 
@@ -1173,6 +1174,10 @@ def r_play(p):
         raise UserError("Que faut-il jouer ?")
     player_name = p.get("player")
 
+    control = _control_from_words(what)
+    if control:
+        return r_control(dict(control, player=player_name))
+
     vid = video_id(what)
     if vid:
         pl = yt_play(vid, "YouTube", player_name)
@@ -1241,6 +1246,173 @@ def r_find(p):
             "results": [], "count": 0}
 
 
+# ---------------------------------------------------------------- control (volume, stop/pause, skip, status)
+VOLUME_STEP = 10
+VOLUME_WORDS = {"min": 0, "minimum": 0, "max": 100, "maximum": 100, "half": 50, "moitie": 50}
+CONTENT_WORDS = r"\b(programme|podcast|emission|episode|musique|morceau|chanson|album|video|youtube)\b"
+
+
+def _control_from_words(what):
+    """Safety net: a control request sent to play (e.g. play("stop")) must not be resolved as a title."""
+    n = norm(what)
+    if re.match(r"(coupe|couper|remets|remet) (le )?son\b", n):
+        return {"action": "mute" if n.startswith("coup") else "unmute"}
+    if re.match(r"(monte|plus fort)\b", n):
+        return {"action": "volume_up"}
+    if re.match(r"(baisse|moins fort)\b", n):
+        return {"action": "volume_down"}
+    if re.match(r"(arrete|arreter|stop|stoppe|stopper|coupe|couper|suspends|suspendre|pause|mets en pause|met en pause)\b", n):
+        if re.search(CONTENT_WORDS, n):
+            target = "content"
+        elif re.search(r"\bradio\b", n):
+            target = "device"
+        else:
+            target = ""
+        return {"action": "stop", "target": target}
+    return None
+
+
+def _device(pl):
+    return "la radio" if norm(pl["name"]) == "radio" else pl["name"]
+
+
+def _off_say(pl):
+    return "La radio est éteinte." if _device(pl) == "la radio" else f"{pl['name']} est éteint."
+
+
+def _last_kind(pl):
+    for h in reversed(_load_json(HISTORY_FILE, [])):
+        if norm(h.get("player")) == norm(pl["name"]):
+            return h.get("kind"), h.get("name")
+    return None, None
+
+
+def _is_live(st, pl):
+    kind, _ = _last_kind(pl)
+    if kind:
+        return kind == "station"
+    return int(st.get("remote") or 0) == 1 and not float(st.get("duration") or 0)
+
+
+def _status(pl):
+    return lms(["status", "-", 1, "tags:alN"], pl["id"])
+
+
+def _volume(st):
+    return abs(int(float(st.get("mixer volume") or 0)))
+
+
+def _set_volume(pl, st, level):
+    level = max(0, min(100, level))
+    lms(["mixer", "volume", str(level)], pl["id"])
+    if level == 0:
+        say = "Le son est au minimum."
+    elif level == 100:
+        say = "Le son est au maximum."
+    else:
+        say = f"Le son est à {level}."
+    if not int(st.get("power") or 0):
+        say = f"{_off_say(pl)} {say}"
+    return {"say": say, "volume": level, "player": pl["name"]}
+
+
+def _now_playing(pl, st):
+    _, hist_name = _last_kind(pl)
+    item = (st.get("playlist_loop") or [{}])[0]
+    parts = []
+    for x in (hist_name, st.get("current_title"), item.get("title"), item.get("artist")):
+        x = (x or "").strip()
+        if x and not re.search(r"\.(aac|mp3|m4a|ogg|flac)$|^https?://", x, re.I) \
+                and norm(x) not in [norm(y) for y in parts]:
+            parts.append(x)
+    return ", ".join(parts[:3])
+
+
+def r_control(p):
+    action = (p.get("action") or "").strip().lower()
+    value = str(p.get("value") or "").strip()
+    target = (p.get("target") or "").strip().lower()
+    pl = get_player(p.get("player"), wake=False)
+    st = _status(pl)
+    on = bool(int(st.get("power") or 0))
+    mode = st.get("mode") or "stop"
+    playing = on and mode == "play"
+    dev = _device(pl)
+
+    if action in ("volume_up", "volume_down"):
+        step = int(value) if value.isdigit() else VOLUME_STEP
+        cur = _volume(st)
+        if action == "volume_up" and cur >= 100:
+            return {"say": "Le son est déjà au maximum.", "volume": 100, "player": pl["name"]}
+        if action == "volume_down" and cur <= 0:
+            return {"say": "Le son est déjà au minimum.", "volume": 0, "player": pl["name"]}
+        return _set_volume(pl, st, cur + step if action == "volume_up" else cur - step)
+
+    if action == "volume_set":
+        v = norm(value)
+        if v in VOLUME_WORDS:
+            level = VOLUME_WORDS[v]
+        elif re.fullmatch(r"\d{1,3}", v):
+            level = int(v)
+        else:
+            return {"say": "À quel niveau faut-il mettre le son ?", "ask": True}
+        return _set_volume(pl, st, level)
+
+    if action in ("mute", "unmute"):
+        lms(["mixer", "muting", 1 if action == "mute" else 0], pl["id"])
+        return {"say": "C'est coupé." if action == "mute" else "Le son est revenu.", "player": pl["name"]}
+
+    if action == "stop":
+        if target == "device":
+            lms(["stop"], pl["id"])
+            lms(["power", 0], pl["id"])
+            return {"say": f"{dev.capitalize()} est en veille.", "player": pl["name"]}
+        if not playing:
+            return {"say": "Rien ne passe en ce moment.", "player": pl["name"]}
+        if target != "content" and _is_live(st, pl):
+            lms(["stop"], pl["id"])
+            return {"say": "J'arrête.", "player": pl["name"]}
+        lms(["pause", 1], pl["id"])
+        return {"say": "En pause.", "player": pl["name"]}
+
+    if action == "resume":
+        if not int(st.get("playlist_tracks") or 0):
+            return {"say": "Il n'y a rien à reprendre.", "player": pl["name"]}
+        if not on:
+            lms(["power", 1], pl["id"])
+        lms(["pause", 0] if mode == "pause" else ["play"], pl["id"])
+        return {"say": "C'est reparti.", "player": pl["name"]}
+
+    if action in ("next", "previous"):
+        word = "suivant" if action == "next" else "précédent"
+        if not playing:
+            return {"say": "Rien ne passe en ce moment.", "player": pl["name"]}
+        if _is_live(st, pl):
+            return {"say": f"C'est une radio en direct, il n'y a pas de {word}.", "player": pl["name"]}
+        idx, tracks = int(st.get("playlist_cur_index") or 0), int(st.get("playlist_tracks") or 0)
+        if action == "next" and idx + 1 >= tracks:
+            return {"say": "C'est le dernier morceau.", "player": pl["name"]}
+        if action == "previous" and idx <= 0:
+            return {"say": "C'est le premier morceau.", "player": pl["name"]}
+        lms(["playlist", "index", "+1" if action == "next" else "-1"], pl["id"])
+        title = ((_status(pl).get("playlist_loop") or [{}])[0]).get("title")
+        return {"say": f"Morceau {word} : {title}." if title else f"Morceau {word}.", "player": pl["name"]}
+
+    if action == "status":
+        where = "sur la radio" if dev == "la radio" else f"sur {pl['name']}"
+        if not on:
+            return {"say": _off_say(pl), "player": pl["name"]}
+        if mode == "stop":
+            return {"say": f"Rien ne passe {where}.", "player": pl["name"]}
+        what = _now_playing(pl, st) or "quelque chose"
+        prefix = "En pause " if mode == "pause" else ""
+        say = f"{prefix}{where} : {what}."
+        return {"say": say[0].upper() + say[1:], "playing": what, "paused": mode == "pause",
+                "volume": _volume(st), "player": pl["name"]}
+
+    return {"say": "Je n'ai pas compris ce qu'il faut faire.", "ask": True}
+
+
 # ---------------------------------------------------------------- HTTP server
 ROUTES = {
     "/health": lambda p: {"lms": bool(lms(["serverstatus", 0, 0]).get("version"))},
@@ -1251,6 +1423,7 @@ ROUTES = {
     "/follow": r_follow,
     "/unfollow": r_unfollow,
     "/recent": r_recent,
+    "/control": r_control,
     "/yt/menu": r_yt_menu,
 }
 

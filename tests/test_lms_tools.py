@@ -35,6 +35,9 @@ YT_SEARCH = {"entries": [
 class FakeLMS:
     def __init__(self):
         self.calls = []
+        self.status = {"power": 1, "mode": "play", "mixer volume": 30, "remote": 1,
+                       "playlist_tracks": 1, "playlist_cur_index": 0,
+                       "current_title": "France Culture", "playlist_loop": [{"title": "Les Matins"}]}
 
     def __call__(self, cmd, player=""):
         self.calls.append((player, cmd))
@@ -53,7 +56,12 @@ class FakeLMS:
             return {"artists_loop": [{"id": 5, "artist": "Miles Davis"}]}
         if c == "genres":
             return {"genres_loop": [{"id": 1, "genre": "Jazz"}]}
+        if c == "status":
+            return dict(self.status)
         return {}
+
+    def sent(self, *prefix):
+        return [c for p, c in self.calls if c[:len(prefix)] == list(prefix)]
 
     def played(self):
         return [c for p, c in self.calls if c[0] in ("playlist", "playlistcontrol", "favorites") and c[1] != "items"]
@@ -233,6 +241,106 @@ class TestFollowUnfollow(Base):
         finally:
             t.lms_remove_feed = saved_remove
         self.assertEqual(done["removed"], "Les pieds sur terre")
+
+
+class TestControl(Base):
+    def setUp(self):
+        super().setUp()
+        t._log_play("station", "France Culture", "Radio")
+
+    def test_volume_down_one_step(self):
+        r = t.r_control({"action": "volume_down"})
+        self.assertEqual(self.lms.sent("mixer", "volume"), [["mixer", "volume", "20"]])
+        self.assertEqual(r["say"], "Le son est à 20.")
+
+    def test_volume_minimum_is_zero(self):
+        r = t.r_control({"action": "volume_set", "value": "min"})
+        self.assertEqual(self.lms.sent("mixer", "volume"), [["mixer", "volume", "0"]])
+        self.assertEqual(r["say"], "Le son est au minimum.")
+
+    def test_volume_clamped_and_already_at_max(self):
+        self.lms.status["mixer volume"] = 95
+        t.r_control({"action": "volume_up"})
+        self.assertEqual(self.lms.sent("mixer", "volume"), [["mixer", "volume", "100"]])
+        self.lms.status["mixer volume"] = 100
+        r = t.r_control({"action": "volume_up"})
+        self.assertEqual(r["say"], "Le son est déjà au maximum.")
+        self.assertEqual(len(self.lms.sent("mixer", "volume")), 1)
+
+    def test_standby_player_is_not_woken(self):
+        self.lms.status.update(power=0, mode="stop")
+        r = t.r_control({"action": "volume_down"})
+        self.assertEqual(r["say"], "La radio est éteinte. Le son est à 20.")
+        self.assertEqual(self.lms.sent("power", 1), [])
+
+    def test_stop_the_radio_means_standby(self):
+        r = t.r_control({"action": "stop", "target": "device"})
+        self.assertEqual(self.lms.sent("stop"), [["stop"]])
+        self.assertEqual(self.lms.sent("power"), [["power", 0]])
+        self.assertEqual(r["say"], "La radio est en veille.")
+
+    def test_stop_without_object_on_live_station_stops(self):
+        r = t.r_control({"action": "stop"})
+        self.assertEqual(self.lms.sent("stop"), [["stop"]])
+        self.assertEqual(self.lms.sent("pause"), [])
+        self.assertEqual(r["say"], "J'arrête.")
+
+    def test_stop_without_object_on_podcast_pauses(self):
+        t._log_play("podcast", "Les pieds sur terre", "Radio")
+        r = t.r_control({"action": "stop"})
+        self.assertEqual(self.lms.sent("pause"), [["pause", 1]])
+        self.assertEqual(r["say"], "En pause.")
+
+    def test_stop_the_programme_pauses_even_live(self):
+        t.r_control({"action": "stop", "target": "content"})
+        self.assertEqual(self.lms.sent("pause"), [["pause", 1]])
+
+    def test_stop_when_nothing_plays(self):
+        self.lms.status["mode"] = "stop"
+        r = t.r_control({"action": "stop"})
+        self.assertEqual(r["say"], "Rien ne passe en ce moment.")
+
+    def test_resume_after_pause(self):
+        self.lms.status["mode"] = "pause"
+        r = t.r_control({"action": "resume"})
+        self.assertEqual(self.lms.sent("pause"), [["pause", 0]])
+        self.assertEqual(r["say"], "C'est reparti.")
+
+    def test_next_on_live_station_explains(self):
+        r = t.r_control({"action": "next"})
+        self.assertIn("en direct", r["say"])
+        self.assertEqual(self.lms.sent("playlist"), [])
+
+    def test_next_on_album(self):
+        t._log_play("music", "Kind of Blue", "Radio")
+        self.lms.status.update(playlist_tracks=5, playlist_cur_index=0, remote=0)
+        t.r_control({"action": "next"})
+        self.assertEqual(self.lms.sent("playlist", "index"), [["playlist", "index", "+1"]])
+
+    def test_status_names_station_and_programme(self):
+        r = t.r_control({"action": "status"})
+        self.assertEqual(r["say"], "Sur la radio : France Culture, Les Matins.")
+
+    def test_disconnected_player_is_refused(self):
+        with self.assertRaises(t.UserError):
+            t.r_control({"action": "status", "player": "cinema"})
+
+    def test_play_stop_never_searches_youtube(self):
+        def no_youtube(args, timeout=120):
+            raise AssertionError("YouTube searched")
+        t.ytdlp = no_youtube
+        r = t.r_play({"what": "stop"})
+        self.assertEqual(r["say"], "J'arrête.")
+        t.r_play({"what": "stoppe le programme en cours"})
+        self.assertEqual(self.lms.sent("pause"), [["pause", 1]])
+        t.r_play({"what": "arrête la radio"})
+        self.assertEqual(self.lms.sent("power"), [["power", 0]])
+
+    def test_play_volume_and_mute_words_route_to_control(self):
+        t.r_play({"what": "moins fort"})
+        t.r_play({"what": "coupe le son"})
+        self.assertEqual(self.lms.sent("mixer", "volume"), [["mixer", "volume", "20"]])
+        self.assertEqual(self.lms.sent("mixer", "muting"), [["mixer", "muting", 1]])
 
 
 class TestLmsForm(unittest.TestCase):

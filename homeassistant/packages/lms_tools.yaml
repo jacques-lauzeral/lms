@@ -20,7 +20,8 @@ script:
       an immediate YouTube search, on a player. Use this for any "play X" request, whatever the
       source: station name, album/artist, podcast or YouTube show name, YouTube link, or a free
       search phrase. If the answer says "ask" is true, read "say" back to the user as a question
-      instead of assuming — do not call play again until they've answered.
+      instead of assuming — do not call play again until they've answered. Not for volume,
+      pause, stop, skipping or "what's playing" — use LMS - Control playback for those.
     mode: parallel
     fields:
       what:
@@ -194,6 +195,52 @@ script:
       - action: rest_command.lms_tools
         data:
           path: "recent?{{ {'player': player | default(''), 'limit': limit | default(10)} | urlencode }}"
+        response_variable: r
+      - *ret_vars
+      - *ret_stop
+
+  lms_control:
+    alias: "LMS - Control playback"
+    description: >-
+      Controls what's currently playing on a player: volume (up, down, set a level, minimum,
+      maximum), mute/unmute, stop or pause, resume, skip to the next/previous track, or say
+      what's playing. Use this for any request about the sound or the current playback, whatever
+      the verb (arrête, stop, coupe, suspends, mets en pause all mean stop) — never call play for
+      these. Read "say" back to the user. Player defaults to Radio.
+    mode: parallel
+    fields:
+      action:
+        description: >-
+          volume_up, volume_down, volume_set, mute, unmute, stop, resume, next, previous, or
+          status (what's playing).
+        required: true
+        selector:
+          select:
+            options: [volume_up, volume_down, volume_set, mute, unmute, stop, resume, next, previous, status]
+      value:
+        description: >-
+          For volume_set: a level 0-100, or min, max, half. For volume_up/volume_down: optional
+          step (default 10). Otherwise empty.
+        selector:
+          text:
+      target:
+        description: >-
+          For stop only: "device" when the user names the device ("arrête la radio"),
+          "content" when they name what's playing ("le programme", "le podcast", "l'émission"),
+          empty when they name nothing.
+        selector:
+          select:
+            options: ["", device, content]
+      player:
+        description: "Player: Radio, Salon, Cinéma or Salle à manger. Optional, defaults to Radio."
+        selector:
+          text:
+    sequence:
+      - action: rest_command.lms_tools
+        data:
+          path: >-
+            control?{{ {'action': action, 'value': value | default(''), 'target': target | default(''),
+            'player': player | default('')} | urlencode }}
         response_variable: r
       - *ret_vars
       - *ret_stop
