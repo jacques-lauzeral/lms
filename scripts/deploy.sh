@@ -2,7 +2,7 @@
 # Déploie un composant sur le Pi et redémarre ce qu'il faut.
 # Usage : scripts/deploy.sh lms-tools | ha | compose | podrelay | all
 #   lms-tools : service lms-tools (sauvegarde d'abord les abonnements podcasts LMS)
-#   ha        : outils Home Assistant (packages/lms_tools.yaml) + redémarrage de HA
+#   ha        : outils Home Assistant (packages/*.yaml, custom_components/friendly_assist) + redémarrage de HA
 #   compose   : compose.yaml (conteneurs HA et voix) + docker compose up -d
 #   podrelay  : relay.py + redémarrage de podrelay
 set -e
@@ -23,10 +23,21 @@ deploy_lms_tools() {
 }
 
 deploy_ha() {
-  scp homeassistant/packages/lms_tools.yaml "$PI:$STAGE/"
+  scp homeassistant/packages/*.yaml "$PI:$STAGE/"
+  scp -r homeassistant/custom_components/friendly_assist tests/ha/check_friendly_assist.py "$PI:$STAGE/"
+  # The add-on is tried on the installed Home Assistant version, then the configuration is checked:
+  # no restart if either fails.
   ssh -t "$PI" "set -e
-    sudo install -d /opt/homeassistant/ha-config/packages
-    sudo install -m 644 $STAGE/lms_tools.yaml /opt/homeassistant/ha-config/packages/lms_tools.yaml
+    docker exec homeassistant rm -rf /tmp/fa && docker exec homeassistant mkdir /tmp/fa
+    docker cp -q $STAGE/friendly_assist homeassistant:/tmp/fa/
+    docker cp -q $STAGE/check_friendly_assist.py homeassistant:/tmp/fa/
+    docker exec homeassistant timeout 60 python3 /tmp/fa/check_friendly_assist.py > $STAGE/check.log 2>&1 \\
+      || { tail -n 30 $STAGE/check.log; exit 1; }
+    tail -n 1 $STAGE/check.log
+    sudo install -d /opt/homeassistant/ha-config/packages /opt/homeassistant/ha-config/custom_components/friendly_assist
+    sudo install -m 644 $STAGE/*.yaml /opt/homeassistant/ha-config/packages/
+    sudo install -m 644 $STAGE/friendly_assist/* /opt/homeassistant/ha-config/custom_components/friendly_assist/
+    docker exec homeassistant python3 -m homeassistant --script check_config -c /config
     cd /opt/homeassistant && docker compose restart homeassistant"
   echo "Pensez à exposer les nouveaux scripts à Assist (Paramètres > Assistants vocaux > Exposer)."
 }

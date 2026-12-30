@@ -117,6 +117,13 @@ Design: `docs/history-design.md`. Implemented and deployed; ❌ rows below only 
 | « J'ai écouté quoi mardi ? » (nothing recorded) | « Je n'ai rien noté pour mardi. » | ❌ |
 | Same questions, for something started with the Radio's own buttons or menus | Same answers | ✅ — 2026-12-30: podcast started from the Radio's menu, resumed by voice |
 
+## When the AI service is unavailable
+
+| Situation | Expected answer | Status |
+|---|---|---|
+| Any request while Gemini answers 503, quota exceeded or no Internet | « Désolé, je n'arrive pas à répondre pour le moment. Réessaie dans quelques minutes. » — never the technical error | ❌ — `friendly_assist` add-on, tested outside the voice pipeline |
+| Google speech recognition fails | a plain sentence | ❌ — Home Assistant stops before the add-on |
+
 ## Notes for phase 2 design
 
 - Everything marked ✅ today is implemented as one of the ~20 narrow scripts in
