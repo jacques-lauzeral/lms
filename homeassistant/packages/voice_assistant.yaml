@@ -9,6 +9,7 @@ friendly_assist:
     # Backup, added in Settings > Devices & services > Google Generative AI with another model.
     # Skipped until it exists.
     - conversation.assistant_de_secours
+  agent_patience: 5  # seconds without a word or an action before the next one is asked instead
   speech_engines:
     - stt.google_ai_stt
     - stt.reconnaissance_de_secours  # same principle; also skipped until it exists

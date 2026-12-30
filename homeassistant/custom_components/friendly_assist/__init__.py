@@ -1,5 +1,6 @@
 """Conversation agent that passes everything to another agent (Gemini) and, when that agent fails,
-tries the next one in the list. If none can answer, it says a plain sentence instead of reading a
+tries the next one in the list. An agent that gives no sign of life for a few seconds is dropped the
+same way. If none can answer, it says a plain sentence instead of reading a
 technical error aloud.
 
 An action is never done twice: once a tool has been called, no other agent is tried, and the tool's
@@ -43,6 +44,8 @@ CONFIG_SCHEMA = vol.Schema(
             {
                 vol.Required("name"): cv.string,
                 vol.Required("agents"): vol.All(cv.ensure_list, [cv.entity_id], vol.Length(min=1)),
+                # Seconds without any sign of life before the next agent is asked instead.
+                vol.Optional("agent_patience", default=5): vol.Coerce(float),
                 vol.Required("speech_engines"): vol.All(cv.ensure_list, [cv.entity_id], vol.Length(min=1)),
                 # Seconds after the end of the sentence before the next engine is asked as well.
                 vol.Optional("speech_patience", default=2): vol.Coerce(float),
@@ -69,7 +72,15 @@ async def async_setup(hass, config):
     """Add the agent described in the YAML configuration."""
     if conf := config.get(DOMAIN):
         await hass.data[DATA_COMPONENT].async_add_entities(
-            [FriendlyAgent(conf["name"], conf["agents"], conf["error_message"], conf["not_understood_message"])]
+            [
+                FriendlyAgent(
+                    conf["name"],
+                    conf["agents"],
+                    conf["agent_patience"],
+                    conf["error_message"],
+                    conf["not_understood_message"],
+                )
+            ]
         )
         await hass.data[STT_COMPONENT].async_add_entities(
             [
@@ -92,11 +103,12 @@ class FriendlyAgent(conversation.ConversationEntity):
     # As for the real agents: tells the voice pipeline that this agent can control the house.
     _attr_supported_features = conversation.ConversationEntityFeature.CONTROL
 
-    def __init__(self, name, agents, error_message, not_understood_message):
+    def __init__(self, name, agents, patience, error_message, not_understood_message):
         self._attr_name = name
         self._attr_unique_id = DOMAIN
         self.entity_id = f"conversation.{DOMAIN}"
         self._agents = agents
+        self._patience = patience
         self._error_message = error_message
         self._not_understood_message = not_understood_message
 
@@ -115,11 +127,12 @@ class FriendlyAgent(conversation.ConversationEntity):
         if user_input.text == NOT_UNDERSTOOD:
             return self._answer(user_input, chat_log, self._not_understood_message)
         start = len(chat_log.content)
-        for agent in self._agents:
-            if not conversation.async_get_agent_info(self.hass, agent):
-                _LOGGER.info("%s doesn't exist, skipped", agent)
-                continue
-            if result := await self._ask(agent, user_input, chat_log, start):
+        agents = [a for a in self._agents if conversation.async_get_agent_info(self.hass, a)]
+        if missing := set(self._agents) - set(agents):
+            _LOGGER.info("%s: no such agent, skipped", ", ".join(sorted(missing)))
+        for agent in agents:
+            patience = None if agent == agents[-1] else self._patience  # nobody left to ask: wait
+            if result := await self._ask(agent, user_input, chat_log, start, patience):
                 return result
             turn = chat_log.content[start:]
             if any(c.role == "tool_result" or getattr(c, "tool_calls", None) for c in turn):
@@ -134,9 +147,11 @@ class FriendlyAgent(conversation.ConversationEntity):
             response=response, conversation_id=chat_log.conversation_id
         )
 
-    async def _ask(self, agent, user_input, chat_log, start):
-        """The agent's answer, or None if it failed."""
+    async def _ask(self, agent, user_input, chat_log, start, patience):
+        """The agent's answer, or None if it failed or did nothing for too long."""
         began = self.hass.loop.time()
+        activity = _Activity(chat_log, self.hass.loop.time)
+        single = not SEVERAL_REQUESTS.search(user_input.text)
         # Same context, so the agent joins the open chat log.
         task = self.hass.async_create_task(
             conversation.async_converse(
@@ -152,13 +167,19 @@ class FriendlyAgent(conversation.ConversationEntity):
             )
         )
         try:
-            if not SEVERAL_REQUESTS.search(user_input.text):
-                while not (await asyncio.wait({task}, timeout=0.05))[0]:
-                    if said := _final_sentence(chat_log.content[start:]):
-                        task.cancel()
-                        await asyncio.wait({task}, timeout=1)
-                        _LOGGER.info("answer: %s in %.1f s, tool's sentence", agent, self.hass.loop.time() - began)
-                        return self._answer(user_input, chat_log, said)
+            while not (await asyncio.wait({task}, timeout=0.05))[0]:
+                if single and (said := _final_sentence(chat_log.content[start:])):
+                    task.cancel()
+                    await asyncio.wait({task}, timeout=1)
+                    _LOGGER.info("answer: %s in %.1f s, tool's sentence", agent, self.hass.loop.time() - began)
+                    return self._answer(user_input, chat_log, said)
+                # Not a word nor a tool so far, and no await before cancel(): it can't start one now.
+                silent = not activity.seen and len(chat_log.content) == start
+                if silent and patience is not None and self.hass.loop.time() - began > patience:
+                    task.cancel()
+                    await asyncio.wait({task})  # really stopped before another agent is asked
+                    _LOGGER.warning("%s did nothing for %.1f s, dropped", agent, self.hass.loop.time() - began)
+                    return None
             result = await task
             _LOGGER.info("answer: %s in %.1f s", agent, self.hass.loop.time() - began)
         except Exception:
@@ -166,6 +187,7 @@ class FriendlyAgent(conversation.ConversationEntity):
             return None
         finally:
             task.cancel()
+            activity.stop()
         response = result.response
         if response.response_type != intent.IntentResponseType.ERROR:
             return result
@@ -186,6 +208,34 @@ class FriendlyAgent(conversation.ConversationEntity):
             conversation_id=chat_log.conversation_id,
             continue_conversation=text.rstrip().endswith("?"),
         )
+
+
+class _Activity:
+    """Notices anything an agent says or does, as it happens, and logs the time taken by each tool.
+
+    Home Assistant starts a tool as soon as the agent asks for it, before the chat log shows it; the
+    chat log's listener (the voice, if any) is told at that moment, so this listens in its place.
+    """
+
+    def __init__(self, chat_log, clock):
+        self.seen = False
+        self._chat_log = chat_log
+        self._clock = clock
+        self._tools = {}
+        self._listener = chat_log.delta_listener
+        chat_log.delta_listener = self._heard
+
+    def stop(self):
+        self._chat_log.delta_listener = self._listener
+
+    def _heard(self, chat_log, delta):
+        self.seen = True
+        for call in delta.get("tool_calls") or []:
+            self._tools[call.id] = self._clock()
+        if (began := self._tools.pop(delta.get("tool_call_id"), None)) is not None:
+            _LOGGER.info("tool: %s in %.1f s", delta.get("tool_name"), self._clock() - began)
+        if self._listener:
+            self._listener(chat_log, delta)
 
 
 def _final_sentence(turn):

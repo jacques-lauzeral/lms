@@ -115,6 +115,7 @@ async def main():
         async def _async_handle_message(self, ui, log):
             if ui.text == "503": raise HomeAssistantError("Sorry, I had a problem getting a response from Google Generative AI.: high demand")
             if ui.text == "bug": raise RuntimeError("boom")
+            if ui.text.startswith("lent"): return await self.slow(ui, log)
             if ui.text.startswith("mets"):
                 await self.play(ui, log)
             if ui.text.startswith("action"):
@@ -127,6 +128,23 @@ async def main():
             log.async_add_assistant_content_without_tools(conversation.AssistantContent(agent_id=self.entity_id, content=f"vu {len(log.content)} : {ui.text} ?"))
             return conversation.async_get_result_from_chat_log(ui, log)
         finished = 0
+        async def slow(self, ui, log):
+            """Through Home Assistant's own stream, as Gemini does. "outil" / "parle": something before the long wait."""
+            class Api:
+                async def async_call_tool(self, call):
+                    Fake.tools += 1; await asyncio.sleep(0.6)
+                    return llm.ToolResult(data={"result": {"resultat": {"ok": True, "say": "Trouvé."}}})
+            log.llm_api = Api()
+            async def stream():
+                if "outil" in ui.text:
+                    yield {"role": "assistant", "tool_calls": [llm.ToolInput(tool_name="script__lms_find", tool_args={}, id="s1")]}
+                if "parle" in ui.text: yield {"role": "assistant", "content": "Je "}
+                await asyncio.sleep(0.6)
+                yield {"role": "assistant", "content": "fini"} if "parle" not in ui.text else {"content": "fini"}
+            async for _ in log.async_add_delta_content_stream(self.entity_id, stream()): pass
+            type(self).finished += 1
+            return conversation.async_get_result_from_chat_log(ui, log)
+        tools = 0
         async def play(self, ui, log):
             """Calls the tools, then takes 1 s to write its own answer, as Gemini does."""
             sayings = [("script__lms_play", True, "Je mets FIP.")]
@@ -152,7 +170,7 @@ async def main():
     await hass.data[DATA_COMPONENT].async_add_entities([Fake()])
     hass.data[STT_COMPONENT] = entity_component.EntityComponent(logging.getLogger("s"), "stt", hass)
     hass.data[TTS_COMPONENT] = entity_component.EntityComponent(logging.getLogger("t"), "tts", hass)
-    conf = fa.CONFIG_SCHEMA({"friendly_assist": {"name": "T", "agents": ["conversation.fake", "conversation.backup"], "error_message": MSG, "not_understood_message": UNCLEAR, "speech_patience": 0.2, "voice_engine": "tts.pierre", "speech_engines": ["stt.un", "stt.absent", "stt.deux"]}})
+    conf = fa.CONFIG_SCHEMA({"friendly_assist": {"name": "T", "agents": ["conversation.fake", "conversation.backup"], "agent_patience": 0.3, "error_message": MSG, "not_understood_message": UNCLEAR, "speech_patience": 0.2, "voice_engine": "tts.pierre", "speech_engines": ["stt.un", "stt.absent", "stt.deux"]}})
     assert await fa.async_setup(hass, conf)
     cid = None
     async def say(text, agent="conversation.friendly_assist"):
@@ -184,6 +202,8 @@ async def main():
     for text in ("mets fip et baisse", "mets inconnu", "mets cherche"):  # the AI must finish these
         said, sec = await timed(text); assert text in said and sec > 1
     assert Fake.finished == 3 and "apres" in await say("apres")
+    # Nobody else to ask: a slow agent is waited for
+    Fake.finished = 0; assert await say("lent") == "fini" and Fake.finished == 1
     # 2. With a backup, in a new conversation
     await hass.data[DATA_COMPONENT].async_add_entities([Backup()]); cid = None
     assert "bonjour" in await say("bonjour"); assert Backup.asked == []
@@ -194,6 +214,23 @@ async def main():
     assert await say("action") == "Je mets FIP."
     assert await say("action sans reponse") == MSG
     assert Backup.asked == []  # an action is never done twice
+    # Slow agent: dropped if it did nothing, kept once it has spoken or started a tool
+    Fake.finished = Fake.tools = 0
+    said, sec = await timed("lent"); assert said == "secours : lent" and sec < 0.55
+    await asyncio.sleep(0.6); assert Fake.finished == 0  # really stopped
+    Backup.asked.clear()
+    assert await say("lent parle") == "Je fini"
+    assert await say("lent outil") == "fini" and Fake.tools == 1
+    assert await say("mets cherche encore") and Backup.asked == [] and Fake.finished == 3
+    heard = []  # the voice still hears everything, once, and only from the agent that answers
+    with chat_session.async_get_chat_session(hass, None, context=cx) as ses:
+        for text, expected in (("lent parle", "Je fini"), ("lent", "secours : lent")):
+            heard.clear()
+            ui = conversation.ConversationInput(text=text, context=cx, conversation_id=ses.conversation_id, device_id=None, satellite_id=None, language="fr", agent_id="conversation.friendly_assist")
+            with conversation.async_get_chat_log(hass, ses, ui, chat_log_delta_listener=lambda log, d: heard.append(d.get("content") or "")) as log:
+                listener = log.delta_listener; keep, cid = cid, ses.conversation_id
+                assert await say(text) == expected and log.delta_listener is listener; cid = keep
+            print("voice heard", heard); assert "".join(heard) == ("Je fini" if "parle" in text else "")
     hass.states.async_remove("conversation.fake"); await hass.data[DATA_COMPONENT].async_remove_entity("conversation.fake")
     assert await say("absent") == "secours : absent"
     assert await say("les deux bis") == MSG
