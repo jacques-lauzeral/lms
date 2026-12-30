@@ -58,6 +58,9 @@ French and due for translation (see "Known conflicts with these guidelines" belo
   `scripts/make-pierre-voice.py`), openWakeWord.
   Integrations: Squeezebox (192.168.0.241), Wyoming ×4, Google Generative AI (free tier, preferred
   assistant), Radio Browser, Google Cast.
+  Voice assistant "Google AI" uses our add-on `custom_components/friendly_assist` ("Assistant maison",
+  configured in `packages/voice_assistant.yaml`) for conversation and speech recognition: Gemini
+  first, then a second Gemini model, then a plain French sentence.
   AI agent tools = scripts in `homeassistant/packages/lms_tools.yaml`, calling lms-tools via
   `rest_command.lms_tools`. **Every new script must be exposed to Assist** (manually, in the UI).
 - **yt-dlp** and **Deno** in `/usr/local/bin` (Deno is required by yt-dlp for YouTube).
