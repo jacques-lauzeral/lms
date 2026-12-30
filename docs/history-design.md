@@ -13,7 +13,8 @@ Spec: the "Listening history" section of `tests/scenarios.md`.
 > — Ah oui, celui du matin.
 > — Je mets « Titre A ».
 
-Out of scope for now: restarting at the position where listening stopped (see "Later").
+Stage 1 replays from the beginning; stage 2 resumes where listening stopped (see "Resuming at the
+saved position").
 
 ## What exists today (checked on the Pi, 2026-12-30)
 
@@ -46,7 +47,9 @@ Out of scope for now: restarting at the position where listening stopped (see "L
 | `url` | original address (not the podrelay one); album ID for music | new |
 | `player` | `Radio` | exists |
 | `origin` | `assistant` / `device` | new |
-| `listened` | seconds actually played | new |
+| `listened` | seconds actually played | new, stage 2 |
+| `position` | seconds into the episode where listening stopped; podcasts only | new, stage 2 |
+| `duration` | episode length in seconds, when LMS knows it | new, stage 2 |
 
 Entries are kept **90 days** (instead of the last 200). Existing entries stay valid with the new
 fields missing; they get an `id` on first load.
@@ -62,6 +65,18 @@ the Radio's buttons and menus, and what measures `listened`.
 - **Albums**: one entry per album, not per track.
 - **Stations**: one entry per listening session, not one per programme or song title change.
 - **Pause then resume** continues the same entry.
+
+### Saving the position (podcasts)
+
+Notifications alone aren't enough: when something else is started or the Radio is switched off, the
+position may already be gone, and a power cut may send nothing. So:
+
+- **Ping**: while a podcast is playing, and only then, lms-tools asks LMS for the position every
+  **30 seconds**. It is written to `history.json` about **once a minute**, to spare the SD card.
+- **Pause**: the exact position is saved immediately.
+- The same ping measures `listened`, used by the 2-minute rule.
+
+At worst, about a minute of position is lost.
 
 ### Finding the type of a play started on the device
 
@@ -103,6 +118,22 @@ No new tool: `recent` and `play` are extended.
 - Older entry with no address: look the title up in followed shows; if it isn't found, say so.
   **Never fall back to a YouTube search** here.
 
+### Resuming at the saved position
+
+- `play(history_id)` on a podcast restarts **15 seconds before** the saved position. Answer:
+  « Je reprends *titre* là où tu en étais. »
+- **Less than 2 minutes left** → the episode counts as finished and restarts from the beginning:
+  « Je mets *titre*. » Same when no position was saved.
+- The position belongs to the episode, not the player: stop in the kitchen, resume in the living
+  room. If the episode was played several times, the latest position counts.
+- lms-tools must **wait until the episode is really playing** before jumping (LMS `status`: playing,
+  time above 0, `can_seek`, duration known), and check that the jump took effect. If it didn't, the
+  episode plays from the beginning and the answer must not claim otherwise.
+
+Tested on the Radio, 2026-12-30, with LMS `time <seconds>`: works with a direct feed and through
+podrelay. A jump sent right after `playlist play` is silently ignored; the episode was ready after
+about 2 seconds. Positions are those reported by LMS, not confirmed by ear.
+
 ### Choosing "celui-là"
 
 The model does this from the results in the conversation: one result → that one; « celui du matin »
@@ -114,6 +145,9 @@ descriptions say so, and tell the model never to read an `id` aloud.
 ## Limits
 
 - Plays started on the device are only known from the day the listener is deployed.
+- Positions exist only for episodes played after stage 2 is deployed.
+- A moment of the beginning may be heard before the jump.
+- YouTube always restarts from the beginning: its audio is converted on the fly.
 - The history belongs to the household: it can't tell who was listening.
 
 ## To check first
@@ -127,7 +161,8 @@ descriptions say so, and tell the model never to read an `id` aloud.
 
 1. **Questions by date**: new `recent` filters, IDs, extra fields and `play(history_id)`, using
    assistant-started plays. Useful on its own.
-2. **LMS listener**: plays started on the device, listening time, the 2-minute rule.
+2. **LMS listener**: plays started on the device, listening time, the 2-minute rule, saved positions
+   and resuming.
 
 Each stage: offline tests → deploy lms-tools and the Home Assistant scripts → voice-test the
 scenarios. Both scripts are already exposed to Assist.
@@ -140,14 +175,14 @@ scenarios. Both scripts are already exposed to Assist.
 - `play(history_id)`: normal, unknown ID, older entry without address, no YouTube fallback.
 - Listener: assistant play recorded once, album as one entry, station title changes, pause/resume,
   reconnection.
-
-## Later
-
-Resuming at the saved position: `listened` isn't enough (it isn't a position), so this needs a
-`position` field and a check that the Radio can jump inside a podcast, directly and via podrelay.
+- Position: pinged only while a podcast plays, saved on pause, kept when something else starts.
+- Resume: waits for playback, 15 seconds back (never below 0), nearly finished, no position, another
+  player, jump that doesn't take effect.
 
 ## Decisions approved 2026-12-30
 
 1. Evening 18:00–2:00 (overlaps the afternoon until 20:00).
 2. 90 days of history.
-3. Until positions are supported, « reprends celui-là » restarts the episode from the beginning.
+3. Until stage 2, « reprends celui-là » restarts the episode from the beginning.
+4. Saved positions: ping every 30 seconds, written about once a minute, saved on pause; resume 15
+   seconds earlier; under 2 minutes left counts as finished.

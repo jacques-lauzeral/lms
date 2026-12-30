@@ -109,11 +109,12 @@ voice-tested.
 
 | Utterance | Expected answer | Status |
 |---|---|---|
-| « Avant-hier, j'ai écouté quoi comme podcasts ? » | « Deux : *titre A*, de *l'émission X*, le matin, et *titre B*, de *l'émission Y*, le soir. Tu veux en reprendre un ? » | ❌ — dates are recorded but can't be queried |
-| then « Ah oui, celui du matin » | « Je mets *titre A*. » *(plays that exact episode)* | ❌ |
+| « Avant-hier, j'ai écouté quoi comme podcasts ? » | « Deux : *titre A*, de *l'émission X*, le matin, et *titre B*, de *l'émission Y*, le soir. Tu veux en reprendre un ? » | ✅ — voice-tested 2026-12-30 |
+| then « Ah oui, celui du matin » | « Je mets *titre A*. » *(plays that exact episode)* | ✅ — voice-tested 2026-12-30 (one result, « reprends celui-là ») |
 | then « Ah oui, reprends celui-là » (several results) | « Celui du matin ou celui du soir ? » | ❌ |
 | « Reprends le podcast que j'écoutais hier matin » (other things played since) | « Je mets *titre*. » | ❌ |
 | « Qu'est-ce que j'écoutais hier soir ? » | Names the item, and where if not on the Radio | ❌ |
+| « Reprends le podcast d'hier matin » (stopped halfway, other things played since) | « Je reprends *titre* là où tu en étais. » | ❌ — restarts from the beginning until stage 2 |
 | « J'ai écouté quoi mardi ? » (nothing recorded) | « Je n'ai rien noté pour mardi. » | ❌ |
 | Same questions, for something started with the Radio's own buttons or menus | Same answers | ❌ — only plays started by the assistant are recorded |
 
