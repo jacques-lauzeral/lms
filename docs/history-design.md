@@ -28,7 +28,8 @@ Out of scope for now: restarting at the position where listening stopped (see "L
    logs (`journalctl`, `server.log`) are not used.
 2. **One file**: extend `history.json`; no second events file.
 3. Plays shorter than **2 minutes** are false starts and are ignored in answers.
-4. "Le matin" is **5:00–12:00**.
+4. "Le matin" is **5:00–14:00** and "l'après-midi" starts at **12:00**: they overlap on purpose, so
+   something played at 13:00 is found either way.
 
 ## Recording
 
@@ -83,7 +84,9 @@ No new tool: `recent` and `play` are extended.
   « aujourd'hui », « hier », « avant-hier », « il y a N jours », a weekday (the last one past),
   « cette semaine », « la semaine dernière », or a `YYYY-MM-DD` date, each optionally with
   « matin », « après-midi » or « soir »; also « ce matin », « cet après-midi », « ce soir ».
-- Parts of the day: morning 5:00–12:00, afternoon 12:00–18:00, evening 18:00–2:00 the next day.
+- Parts of the day: morning 5:00–14:00, afternoon 12:00–18:00, evening 18:00–2:00 the next day.
+  In answers, a play between 12:00 and 14:00 is described as « vers midi » or « vers 13 heures »
+  rather than « le matin » or « l'après-midi ».
 - A `when` that isn't understood gets a short question back, never an unfiltered list.
 - The same item played several times in the period is returned once (latest play). Entries with no
   `listened` (older ones) are kept.
@@ -129,7 +132,7 @@ scenarios. Both scripts are already exposed to Assist.
 
 ## Tests (offline, simulated LMS and clock)
 
-- Every `when` form, including an evening past midnight, a clock change, and nonsense.
+- Every `when` form, including 13:00 found as both morning and afternoon, an evening past midnight, a clock change, and nonsense.
 - Filters by type, show and player; duplicates; false starts; `unknown` entries.
 - Old-format file loads; 90-day clean-up; IDs never reused.
 - `play(history_id)`: normal, unknown ID, older entry without address, no YouTube fallback.
@@ -143,6 +146,6 @@ Resuming at the saved position: `listened` isn't enough (it isn't a position), s
 
 ## Open decisions for approval
 
-1. Afternoon 12:00–18:00 and evening 18:00–2:00.
+1. Afternoon ends and evening starts at 18:00; evening ends at 2:00.
 2. 90 days of history.
 3. Until positions are supported, « reprends celui-là » restarts the episode from the beginning.
