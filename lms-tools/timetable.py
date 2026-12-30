@@ -13,7 +13,7 @@ Timetable file:
   names     {name written by STIB: French name}, for stops and termini
   days      {YYYY-MM-DD: [service ids running that day]}
   patterns  trips with the same line, direction, stops and travel times, from the usual stop on:
-            {line, direction, terminus, stops: [[name, minutes from the usual stop]...],
+            {line, mode, direction, terminus, stops: [[name, minutes from the usual stop]...],
              platform, departures: {service id: [minutes after midnight; may exceed 24 h]}}
 """
 import csv
@@ -32,6 +32,7 @@ import zipfile
 API = os.environ.get("STIB_API", "https://api-management-discovery-production.azure-api.net/api")
 GTFS_URL = API + "/gtfs/feed/stibmivb/static"
 UA = "lms-tools/1.0"
+MODES = {"0": "tram", "1": "metro", "3": "bus"}  # GTFS route_type
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 
@@ -117,7 +118,7 @@ def build(zip_path, stop, today):
         usual = {i for i, n in raw.items() if _norm(stop) in (_norm(n), _norm(names[n]))}
         if not usual:
             raise ValueError(f"no stop named {stop!r} in the STIB file")
-        lines = {x["route_id"]: x["route_short_name"] for x in _rows(z, "routes.txt")}
+        lines = {x["route_id"]: (x["route_short_name"], MODES.get(x.get("route_type"), "")) for x in _rows(z, "routes.txt")}
         info = {x["trip_id"]: (x["route_id"], x["direction_id"], x["trip_headsign"], x["service_id"])
                 for x in _rows(z, "trips.txt")}
         patterns, services = {}, set()
@@ -141,10 +142,10 @@ def build(zip_path, stop, today):
         "version": feed.get("feed_version", ""),
         "names": {r: n for r, n in names.items() if n in used},
         "days": days,
-        "patterns": [{"line": line, "direction": direction, "terminus": terminus, "platform": platform,
+        "patterns": [{"line": line, "mode": mode, "direction": direction, "terminus": terminus, "platform": platform,
                       "stops": [list(s) for s in rest],
                       "departures": {s: sorted(m) for s, m in deps.items()}}
-                     for (line, direction, terminus, platform, rest), deps in patterns.items()]}
+                     for ((line, mode), direction, terminus, platform, rest), deps in patterns.items()]}
 
 
 def refresh(stop, target, today=None):

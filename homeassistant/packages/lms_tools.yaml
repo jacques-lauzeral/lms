@@ -292,3 +292,68 @@ script:
         response_variable: r
       - *ret_vars
       - *ret_stop
+
+
+  lms_transport:
+    alias: "Transport - Next departures"
+    description: >-
+      Next trams, buses and metros from the household's usual stop in Brussels (STIB): when the next
+      one comes, the first one after a given time, or which one to take to be somewhere on time. Use
+      it for any question about public transport times or which line to take, whatever the wording
+      ("le prochain 81", "un bus dans une demi-heure", "pour être à Barrière à 16 h"). You turn the
+      user's words into the fields below; the tool knows the stop and works out the rest. Always
+      call it again for each question: never give a time from memory or from an earlier answer.
+      Leave empty every field the user didn't mention, and never invent a time. Read "say" back to
+      the user; if "ask" is true, it is a question for them: wait for their answer.
+    mode: parallel
+    fields:
+      line:
+        description: "Line number only, e.g. 81. Empty if the user named no line."
+        selector:
+          text:
+      mode:
+        description: "tram, bus or metro, only if the user said which (\"le prochain bus\") without a line number. Otherwise empty."
+        selector:
+          select:
+            options: ["", tram, bus, metro]
+      destination:
+        description: "Stop or terminus the user is going to or towards, in their own words, e.g. \"cimetière d'Ixelles\". Empty if none."
+        selector:
+          text:
+      day:
+        description: >-
+          Day of travel: empty for today, tomorrow, or the weekday the user named (samedi ->
+          saturday). Do not compute a date.
+        selector:
+          select:
+            options: ["", today, tomorrow, monday, tuesday, wednesday, thursday, friday, saturday, sunday]
+      depart_after:
+        description: >-
+          Earliest departure, 24-hour HH:MM: "après 17 h" -> 17:00, "vers cinq heures et demie" ->
+          17:30 (choose the likely half of the day), "samedi matin, le premier" -> 05:00. Empty for
+          "le prochain" or "maintenant".
+        selector:
+          text:
+      arrive_by:
+        description: >-
+          Time by which the user must BE at the destination, 24-hour HH:MM: "pour être à Barrière à
+          16 h", "il faut que j'y sois pour quatre heures" -> 16:00. Needs destination. Never
+          together with depart_after.
+        selector:
+          text:
+      in_minutes:
+        description: "Only for a delay from now: \"dans une petite demi-heure\" -> 30. Otherwise leave it out."
+        selector:
+          number:
+            min: 0
+            max: 1440
+    sequence:
+      - action: rest_command.lms_tools
+        data:
+          path: >-
+            transport?{{ {'line': line | default(''), 'mode': mode | default(''), 'destination': destination | default(''),
+            'day': day | default(''), 'depart_after': depart_after | default(''), 'arrive_by': arrive_by | default(''),
+            'in_minutes': in_minutes | default('')} | urlencode }}
+        response_variable: r
+      - *ret_vars
+      - *ret_stop

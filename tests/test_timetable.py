@@ -19,7 +19,7 @@ TODAY = datetime.date(2026, 12, 30)  # a Wednesday
 WEEK = "monday,tuesday,wednesday,thursday,friday,saturday,sunday"
 FILES = {
     "stops.txt": "stop_id,stop_name\n1,FLAGEY\n1F,FLAGEY\n2,BARRIERE\n3,CIM. D'IXELLES\n4,MONTGOMERY\n5,BAILLI\n",
-    "routes.txt": "route_id,route_short_name\nr81,81\nr71,71\n",
+    "routes.txt": "route_id,route_short_name,route_type\nr81,81,0\nr71,71,3\n",
     "translations.txt": "table_name,field_name,language,translation,field_value\n"
                         "stops,stop_name,fr,Flagey,FLAGEY\nstops,stop_name,nl,Flagey,FLAGEY\n"
                         "stops,stop_name,fr,Barrière,BARRIERE\nstops,stop_name,nl,Bareel,BARRIERE\n"
@@ -69,7 +69,7 @@ class TestBuild(unittest.TestCase):
 
     def test_trips_with_the_same_route_are_grouped(self):
         p = self.pattern(self.build(), "Barrière")
-        self.assertEqual((p["line"], p["direction"], p["platform"]), ("81", "1", "1"))
+        self.assertEqual((p["line"], p["mode"], p["direction"], p["platform"]), ("81", "tram", "1", "1"))
         self.assertEqual(p["stops"], [["Bailli", 5], ["Barrière", 11]])  # nothing before the usual stop
         self.assertEqual(p["departures"], {"week": [15 * 60 + 57, 16 * 60 + 4]})
 

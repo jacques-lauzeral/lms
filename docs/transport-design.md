@@ -1,7 +1,7 @@
 # Public transport by voice — design
 
-Status: **approved 2026-12-30**. Step 1 (timetable download) built and tried on the Pi, not yet
-deployed; the rest is not built.
+Status: **approved 2026-12-30**. Built and tried on real STIB data (2026-12-30); not yet
+deployed, exposed to Assist, checked with Gemini or voice-tested.
 
 Spec: the "Public transport" section of `tests/scenarios.md`.
 
@@ -52,6 +52,7 @@ optional.
 | Field | Values | Example |
 |---|---|---|
 | `line` | line number | `81` |
+| `mode` | `tram`, `bus`, `metro`; when no line is named (added while building) | « le prochain bus » → `bus` |
 | `destination` | stop or terminus, in the user's words | `Barrière` |
 | `day` | `today` (default), `tomorrow`, `monday` … `sunday` | « samedi » → `saturday` |
 | `depart_after` | `HH:MM`, 24 h | « vers cinq heures et demie » → `17:30` |
@@ -72,11 +73,12 @@ Rules in lms-tools:
 - A weekday means the next one; today's own name means today, unless the time has passed.
 - `depart_after` includes a departure at exactly that time; `arrive_by` an arrival at exactly that
   time.
-- « Le prochain bus » without a line: all lines in `transport.json`, soonest first.
+- No line: all lines in `transport.json`, soonest first; « le prochain bus » keeps only the buses.
 
 ## Answers
 
-- **No destination → both directions** (agreed 2026-12-30), one departure each. The two directions
+- **No destination → both directions** (agreed 2026-12-30), one departure each; the next two
+  when the line only leaves the stop in one direction. The two directions
   come from the timetable's direction, not from the name shown: some trips stop short, and then the
   real terminus is said.
 - **With a destination** → that direction only, the next two departures. Any stop on the way counts,

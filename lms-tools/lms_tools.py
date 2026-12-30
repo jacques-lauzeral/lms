@@ -19,6 +19,9 @@ Routes (GET, query-string parameters) — assistant-facing, intent-level:
   /recent?when=&kind=&show=&player=&limit=&resume=   what was played, where, when.
                                      resume=true: play it again straight away (or ask which one). when = French words
                                      (« avant-hier », « hier soir », « lundi matin »...) or YYYY-MM-DD
+  /transport?line=&mode=&destination=&day=&depart_after=&arrive_by=&in_minutes=
+                                     next trams and buses at the household's stop. Times are HH:MM and
+                                     day is today|tomorrow|monday..sunday: the model does the French.
 
 Infrastructure routes (not assistant tools):
   /health, /players
@@ -44,6 +47,7 @@ import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape as xesc
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from zoneinfo import ZoneInfo
 
 # ---------------------------------------------------------------- configuration
 LMS_URL = os.environ.get("LMS_URL", "http://127.0.0.1:9000/jsonrpc.js")
@@ -82,9 +86,18 @@ HEARD_FILE = os.path.join(STATE_DIR, "heard.json")
 TRANSPORT_SETTINGS = os.path.join(STATE_DIR, "transport.json")  # private: the household's stop and lines
 TIMETABLE_FILE = os.path.join(STATE_DIR, "timetable.json")
 TIMETABLE_CHECK_SEC = 3600
+# STIB live waiting times, address published for use without an account (100 requests a day)
+LIVE_URL = os.environ.get("STIB_API", "https://api-management-discovery-production.azure-api.net/api") \
+    + "/datasets/stibmivb/rt/WaitingTimes"
+LIVE_KEEP_SEC = 30
+BRUSSELS = ZoneInfo("Europe/Brussels")
+NIGHT_END = 4  # a STIB day ends around here, not at midnight
+TRANSPORT_DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+TRANSPORT_MODES = {"tram": "tram", "bus": "bus", "metro": "métro"}
 LMS_PODCAST_PAGE = LMS_URL.rsplit("/", 1)[0] + "/settings/server/plugins/Podcast/settings/basic.html"
 
 _lock = threading.Lock()
+_live_cache = {}  # {platforms: (when, rows)}
 _last_search = []  # unified /find(scope=internet) results: [{"n","kind","name",...}]
 
 
@@ -1978,6 +1991,307 @@ def _keep_timetable_fresh():
         time.sleep(TIMETABLE_CHECK_SEC)
 
 
+class _Unclear(Exception):
+    """A field is missing or contradictory: the message is the one question to ask."""
+
+
+def _hhmm(value, question):
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})(?::\d{2})?", str(value).strip())
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        raise _Unclear(question)
+    return datetime.time(int(m.group(1)), int(m.group(2)))
+
+
+def _transport_request(p, now):
+    """Fields filled in by the model -> (mode of question, moment). Kinds: "now", "after", "by"."""
+    given = [k for k in ("depart_after", "arrive_by") if p.get(k)]
+    try:
+        wait = int(float(p.get("in_minutes") or 0))
+    except ValueError:
+        raise _Unclear("Dans combien de minutes ?")
+    if len(given) + bool(wait) > 1:
+        raise _Unclear("Tu veux partir à quelle heure, ou arriver pour quelle heure ?")
+    if p.get("arrive_by") and not p.get("destination"):
+        raise _Unclear("Pour aller où ?")
+    day = norm(p.get("day")) or "today"
+    if day not in ("today", "tomorrow", *TRANSPORT_DAYS):
+        raise _Unclear("Pour quel jour ?")
+    if wait:
+        if wait < 0 or wait > 1440 or day != "today":
+            raise _Unclear("Tu veux partir quand ?")
+        return "after", now.replace(second=0, microsecond=0) + datetime.timedelta(minutes=wait)
+    at = _hhmm(p[given[0]], "À quelle heure ?") if given else None
+    if day == "today":
+        if not at:
+            return "now", now
+        moment = datetime.datetime.combine(now.date(), at)
+        if moment < now and at.hour < NIGHT_END and now.hour >= 12:  # « après 1 h », said in the evening
+            moment += datetime.timedelta(days=1)
+        return ("by" if p.get("arrive_by") else "after"), moment
+    ahead = 1 if day == "tomorrow" else (TRANSPORT_DAYS.index(day) - now.weekday()) % 7
+    moment = datetime.datetime.combine(now.date() + datetime.timedelta(days=ahead), at or datetime.time(NIGHT_END))
+    if moment < now:  # today's own name, but the time has passed
+        moment += datetime.timedelta(days=7)
+    return ("by" if p.get("arrive_by") else "after"), moment
+
+
+def _planned(patterns, table, start, end):
+    """Planned departures in [start, end]. A STIB day runs past midnight: the day before counts too."""
+    out = []
+    day = start.date() - datetime.timedelta(days=1)
+    while day <= end.date():
+        running = table["days"].get(day.isoformat(), [])
+        midnight = datetime.datetime.combine(day, datetime.time())
+        for p in patterns:
+            for service in running:
+                for m in p["departures"].get(service, []):
+                    at = midnight + datetime.timedelta(minutes=m)
+                    if start <= at <= end:
+                        out.append({"at": at, "pattern": p, "terminus": p["terminus"], "live": False})
+        day += datetime.timedelta(days=1)
+    return sorted(out, key=lambda d: d["at"])
+
+
+def _live_rows(platforms):
+    """STIB waiting times for these platforms, kept 30 s; None when unavailable."""
+    key = tuple(sorted({re.sub(r"\D", "", x) for x in platforms}))
+    kept = _live_cache.get(key)
+    if kept and time.monotonic() - kept[0] < LIVE_KEEP_SEC:
+        return kept[1]
+    where = " or ".join(f'pointid="{x}"' for x in key)
+    try:
+        rows = json.loads(http_get(LIVE_URL + "?" + urllib.parse.urlencode({"where": where}), timeout=5))["results"]
+    except Exception as e:  # noqa: BLE001 — whatever goes wrong, the timetable still answers
+        print(f"transport: no live times: {e!r}", flush=True)
+        return None
+    _live_cache.clear()
+    _live_cache[key] = (time.monotonic(), rows)
+    return rows
+
+
+def _live(patterns, table, now):
+    """Live departures, each tied to the nearest planned trip (which gives its stops and travel times)."""
+    rows = _live_rows({p["platform"] for p in patterns})
+    out = []
+    planned = _planned(patterns, table, now - datetime.timedelta(hours=1), now + datetime.timedelta(hours=2))
+    for row in rows or []:
+        passing = row.get("passingtimes") or []
+        for x in json.loads(passing) if isinstance(passing, str) else passing:
+            if not x.get("expectedArrivalTime"):
+                continue
+            at = datetime.datetime.fromisoformat(x["expectedArrivalTime"]).astimezone(BRUSSELS).replace(tzinfo=None)
+            name = (x.get("destination") or {}).get("fr") or ""
+            same = [d for d in planned if d["pattern"]["line"] == str(row.get("lineid"))
+                    and re.sub(r"\D", "", d["pattern"]["platform"]) == str(row.get("pointid"))]
+            terminus = table["names"].get(name)
+            same = [d for d in same if d["terminus"] == terminus] or same
+            if same and at >= now - datetime.timedelta(seconds=30):
+                near = min(same, key=lambda d: abs(d["at"] - at))
+                out.append({"at": at, "pattern": near["pattern"], "terminus": terminus or near["terminus"], "live": True})
+    return sorted(out, key=lambda d: d["at"])
+
+
+def _way(d):
+    return d["pattern"]["line"], d["pattern"]["direction"]
+
+
+def _departures(patterns, table, now, start):
+    """Departures from start on: live as far as STIB announces them, planned after that."""
+    minute = start.replace(second=0, microsecond=0)
+    planned = _planned(patterns, table, minute, start + datetime.timedelta(days=3))
+    if start - now > datetime.timedelta(hours=1):
+        return planned
+    live = _live(patterns, table, now)
+    last = {_way(d): d["at"] for d in live}
+    gap = datetime.timedelta(minutes=3)  # the last live departure, slightly early or late
+    planned = [d for d in planned if _way(d) not in last or d["at"] > last[_way(d)] + gap]
+    return sorted([d for d in live if d["at"] >= start - datetime.timedelta(seconds=30)] + planned,
+                  key=lambda d: d["at"])
+
+
+def _travel(d, destination):
+    return next((m for n, m in d["pattern"]["stops"] if n == destination), None)
+
+
+def _clock(at):
+    return f"{at.hour} h {at.minute:02d}" if at.minute else f"{at.hour} h"
+
+
+def _service_day(at):
+    return (at - datetime.timedelta(hours=NIGHT_END)).date()
+
+
+def _day_name(day, now):
+    ahead = (day - now.date()).days
+    return {0: "", 1: "demain"}.get(ahead, WEEKDAYS[day.weekday()] if ahead < 7
+                                    else f"{WEEKDAYS[day.weekday()]} {day.day} {MONTHS[day.month - 1]}")
+
+
+def _said(d, now, clock):
+    """« dans 3 minutes », « à 17 h 04 »."""
+    minutes = int((d["at"] - now.replace(second=0, microsecond=0) if not d["live"] else d["at"] - now).total_seconds() // 60)
+    if clock or minutes > 30:
+        return f"à {_clock(d['at'])}"
+    return "tout de suite" if minutes < 1 else f"dans {minutes} minute{'s' if minutes > 1 else ''}"
+
+
+def _sentence_case(s):
+    return s[:1].upper() + s[1:]
+
+
+def r_transport(p):
+    settings, table = _load_json(TRANSPORT_SETTINGS, {}), _load_json(TIMETABLE_FILE, {})
+    if not settings.get("stop"):
+        raise UserError("Je ne connais pas encore ton arrêt.")
+    if table.get("stop") != settings["stop"]:
+        raise UserError("Je n'ai pas encore les horaires, réessaie dans quelques minutes.")
+    now = _now()
+    try:
+        kind, moment = _transport_request(p, now)
+    except _Unclear as e:
+        return {"say": str(e), "ask": True}
+    if moment.date().isoformat() > table["end"]:
+        end = datetime.date.fromisoformat(table["end"])
+        raise UserError(f"Je n'ai les horaires que jusqu'au {end.day} {MONTHS[end.month - 1]}.")
+    if table["end"] < now.date().isoformat():
+        raise UserError("Mes horaires sont trop vieux, réessaie dans quelques minutes.")
+
+    # Which lines
+    everything = table["patterns"]
+    line = re.search(r"[a-z]?\d+", norm(p.get("line")))
+    line = line.group(0).upper() if line else ""
+    mode = norm(p.get("mode"))
+    usual = [str(x) for x in settings.get("lines") or []]
+    if line:
+        patterns = [x for x in everything if x["line"] == line]
+        if not patterns:
+            raise UserError(f"Le {line} ne passe pas à ton arrêt.")
+    else:
+        patterns = [x for x in everything if not usual or x["line"] in usual]
+        if mode in TRANSPORT_MODES:
+            patterns = [x for x in patterns if x["mode"] == mode] or [x for x in everything if x["mode"] == mode]
+            if not patterns:
+                raise UserError(f"Il n'y a pas de {TRANSPORT_MODES[mode]} à ton arrêt.")
+
+    # Where to
+    destination = None
+    if p.get("destination"):
+        def places(some):
+            raw = {n: r for r, n in table["names"].items()}
+            found = {n for x in some for n, _ in x["stops"]}
+            return [{"name": s, "stop": n} for n in found for s in {n, raw.get(n, n)} if norm(n) != norm(table["stop"])]
+
+        def serving(some):
+            return [x for x in some if any(n == destination for n, _ in x["stops"])]
+
+        hit, score = closest(p["destination"], places(everything))
+        if score < 0.7:
+            raise UserError(f"Je ne trouve pas de trajet direct vers {p['destination']}.")
+        destination = hit["stop"]
+        others = sorted({x["line"] for x in serving(everything) if not x["line"].startswith("N")})
+        if not serving(patterns):
+            if line and others:
+                raise UserError(f"Le {line} ne va pas à {destination} directement, mais le {others[0]} y va.")
+            patterns = everything
+        patterns = serving(patterns)
+
+    ways = {(x["line"], x["direction"]) for x in patterns}
+    lines = {x["line"] for x in patterns}
+    what = line or (next(iter(lines)) if len(lines) == 1 else "")
+    past = kind != "now" and moment < now
+    source = {"source": f"STIB-MIVB – Open Data – {table['built']}"}
+
+    def reply(say, deps):
+        return {"say": say, **source, "departures": [
+            {"line": d["pattern"]["line"], "to": d["terminus"], "at": d["at"].strftime("%Y-%m-%d %H:%M"),
+             "live": d["live"]} for d in deps]}
+
+    if kind == "by":
+        if past:
+            return {"say": f"{_clock(moment)}, c'est déjà passé. Tu veux dire demain ?", "ask": True}
+        start = max(now, moment - datetime.timedelta(hours=3))
+        deps = [d for d in _departures(patterns, table, now, start) if _travel(d, destination) is not None]
+
+        def arrival(d):
+            return d["at"] + datetime.timedelta(minutes=_travel(d, destination))
+
+        day = _day_name(moment.date(), now)
+        intro = _sentence_case(f"{day}, pour {destination}" if day else f"pour {destination}")
+        in_time = [d for d in deps if arrival(d) <= moment]
+        if in_time:
+            d = in_time[-1]
+            return reply(f"{intro}, prends le {d['pattern']['line']} de {_clock(d['at'])}, "
+                         f"tu arrives vers {_clock(arrival(d))}.", [d])
+        if not deps:
+            raise UserError(f"Je ne trouve pas de trajet direct vers {destination} à cette heure-là.")
+        d = deps[0]
+        return reply(f"{intro}, rien n'arrive avant {_clock(moment)}. Le premier {d['pattern']['line']} est à "
+                     f"{_clock(d['at'])}, il arrive vers {_clock(arrival(d))}.", [d])
+
+    start = max(moment, now)
+    deps = [d for d in _departures(patterns, table, now, start)
+            if not destination or _travel(d, destination) is not None]
+    if not deps:
+        raise UserError(f"Je ne trouve pas de {what or 'départ'} à ce moment-là.")
+
+    # None left in this STIB day: say so, then the first ones of the next day
+    tonight = [d for d in deps if _service_day(d["at"]) == _service_day(start)]
+    clock, intro = kind == "after" and not past, ""
+    over = not tonight
+    if over:
+        first_day = _service_day(deps[0]["at"])
+        tonight = [d for d in deps if _service_day(d["at"]) == first_day]
+        when = "cette nuit" if start.hour < NIGHT_END else "ce soir" if start.hour >= 18 else "aujourd'hui"
+        asked = _day_name(_service_day(start), now)
+        when = when if start.date() == now.date() or not asked else asked + (" soir" if start.hour >= 18 else "")
+        clock = True
+
+    # One departure per direction, or the next two when there is only one direction
+    if destination or len(ways) == 1:
+        chosen = tonight[:2]
+    else:
+        chosen = [next(d for d in tonight if _way(d) == w) for w in {_way(d) for d in tonight}]
+        chosen = sorted(chosen, key=lambda d: d["at"])[:4]
+    one_way = destination or len(ways) == 1
+
+    parts, before = [], None
+    for i, d in enumerate(chosen):
+        name = d["pattern"]["line"]
+        first = over or clock
+        subject = "" if name == before else f"le {'premier ' if first and not i else ''}{name} "
+        verb = ("est " if clock else "passe ") if not i else ""
+        to = "" if destination or (one_way and i and d["terminus"] == chosen[0]["terminus"]) else f" vers {d['terminus']}"
+        parts.append(f"{subject}{verb}{_said(d, now, clock)}{to}")
+        before = name
+    body = (", puis " if one_way else ", et ").join(parts)
+
+    if over:
+        day = _day_name(chosen[0]["at"].date(), now)
+        body = body.replace(f"le premier {chosen[0]['pattern']['line']} est", f"le premier {day} est".replace("  ", " "), 1) \
+            if what else (f"{day}, {body}" if day else body)
+        intro = f"Il n'y a plus de {what} {when}. " if what else f"Il n'y a plus rien {when}. "
+        say = intro + _sentence_case(body)
+    else:
+        if past:
+            intro = f"{_clock(moment)}, c'est déjà passé. "
+        lead = []
+        if clock:
+            day = _day_name(moment.date(), now)
+            timed = p.get("depart_after") or p.get("in_minutes")
+            lead.append(" ".join(x for x in (day, f"après {_clock(moment)}" if timed else "") if x))
+        elif not chosen[0]["live"]:
+            lead.append("d'après l'horaire prévu")
+        if destination:
+            lead.append(f"pour {destination}")
+        say = intro + _sentence_case(", ".join([x for x in lead if x] + [body]))
+        if not one_way and len(lines) == 1:
+            for w in ways - {_way(d) for d in tonight}:
+                later = next((d for d in deps if _way(d) == w), None)
+                if later:
+                    say += f". Il n'y en a plus vers {later['terminus']}"
+    return reply(say + ".", chosen)
+
+
 # ---------------------------------------------------------------- HTTP server
 ROUTES = {
     "/health": lambda p: {"lms": bool(lms(["serverstatus", 0, 0]).get("version"))},
@@ -1989,6 +2303,7 @@ ROUTES = {
     "/unfollow": r_unfollow,
     "/recent": r_recent,
     "/control": r_control,
+    "/transport": r_transport,
     "/yt/menu": r_yt_menu,
 }
 

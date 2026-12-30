@@ -120,13 +120,13 @@ Design: `docs/history-design.md`. Implemented and deployed; ❌ rows below only 
 
 ## Public transport
 
-Design: `docs/transport-design.md` (approved; only the timetable download is built). The repo is public: Flagey and tram 81
+Design: `docs/transport-design.md` (built, not yet deployed; ❌ until voice-tested). The repo is public: Flagey and tram 81
 stand in for the household's real stop and lines. Times are examples.
 
 | Utterance | Expected answer | Status |
 |---|---|---|
 | « C'est quand le prochain 81 ? » | « Le 81 passe dans 3 minutes vers Montgomery, et dans 5 minutes vers Barrière. » *(live, both directions)* | ❌ |
-| « Le prochain bus ? » (no line) | The soonest departures among the household's lines | ❌ |
+| « Le prochain bus ? » (no line) | The household's bus lines only, soonest first | ❌ |
 | « Je vais à Montgomery, c'est quand le prochain ? » | That direction only, next two departures | ❌ |
 | « Quel est le premier tram 81 après 16 h ? » | « Après 16 h, le premier 81 est à 16 h 03 vers Montgomery, et à 16 h 04 vers Barrière. » | ❌ |
 | « Pour être à Barrière à 16 h 10, quel 81 je dois prendre ? » | « Prends celui de 15 h 57, tu arrives vers 16 h 08. » | ❌ |

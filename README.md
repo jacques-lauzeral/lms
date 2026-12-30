@@ -38,3 +38,8 @@ Après `deploy.sh ha` : exposer les nouveaux scripts à Assist (Paramètres > As
 
 Rien de secret dans le dépôt : le jeton Home Assistant reste dans `/opt/homeassistant/.env` sur le Pi
 (modèle : `homeassistant/.env.example`). La clé Google AI est stockée par Home Assistant lui-même.
+
+## Sources de données
+
+Horaires et temps d'attente : Source: STIB-MIVB – Open Data – mis à jour chaque jour
+([data.belgianmobility.io](https://data.belgianmobility.io), CC BY 4.0).
