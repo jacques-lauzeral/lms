@@ -111,7 +111,7 @@ Design: `docs/history-design.md`. Implemented and deployed; ❌ rows below only 
 | « Avant-hier, j'ai écouté quoi comme podcasts ? » | « Deux : *titre A*, de *l'émission X*, le matin, et *titre B*, de *l'émission Y*, le soir. Tu veux en reprendre un ? » | ✅ — voice-tested 2026-12-30 |
 | then « Ah oui, celui du matin » | « Je mets *titre A*. » *(plays that exact episode)* | ✅ — voice-tested 2026-12-30 (one result, « reprends celui-là ») |
 | then « Ah oui, reprends celui-là » (several results) | « Celui du matin ou celui du soir ? » | ❌ |
-| « Reprends le podcast que j'écoutais hier matin » (other things played since) | « Je mets *titre*. » | ❌ |
+| « Reprends le podcast que j'écoutais hier matin » (other things played since) | « Je mets *titre*. » | ✅ — voice-tested 2026-12-30 with « avant-hier », in a single call (`resume=true`) |
 | « Qu'est-ce que j'écoutais hier soir ? » | Names the item, and where if not on the Radio | ❌ |
 | « Reprends le podcast d'hier matin » (stopped halfway, other things played since) | « Je reprends *titre* là où tu en étais. » | ✅ — voice-tested 2026-12-30 with « tout à l'heure » (M4A episode, resumed after France Culture); not yet with an older day |
 | « J'ai écouté quoi mardi ? » (nothing recorded) | « Je n'ai rien noté pour mardi. » | ❌ |
