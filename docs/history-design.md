@@ -1,7 +1,7 @@
 # Listening history — design
 
 Status: **approved 2026-12-30**. Stage 1 (questions by date, replay) deployed; stage 2 (LMS
-listener, resuming) implemented with offline tests, not deployed yet.
+listener, resuming) deployed. Both voice-tested the same day.
 
 Spec: the "Listening history" section of `tests/scenarios.md`.
 

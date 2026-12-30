@@ -97,8 +97,8 @@ French and due for translation (see "Known conflicts with these guidelines" belo
   templates, not centralized in the service.
 - **Confirmation flow**: destructive actions (e.g. `podcast_ne_plus_suivre` / `/podcasts/remove`)
   refuse on ambiguity but have no two-step `confirm=true` pattern.
-- **Conversational memory / room awareness**: not implemented (no "last item per room", no
-  listening history, no per-room default player beyond the global default).
+- **Conversational memory / room awareness**: listening history done (`docs/history-design.md`);
+  still no "last item per room" and no per-room default player beyond the global default).
 - **`tests/scenarios.md`**: does not exist yet; tests are unit tests over HTTP routes, not
   utterance-driven scenarios.
 

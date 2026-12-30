@@ -104,8 +104,7 @@ couldn't reach the Radio; "stop" sent to `play` started a YouTube search and pla
 
 ## Listening history
 
-Design: `docs/history-design.md`. Stage 1 is implemented with offline tests; statuses change once
-voice-tested.
+Design: `docs/history-design.md`. Implemented and deployed; ❌ rows below only lack a voice test.
 
 | Utterance | Expected answer | Status |
 |---|---|---|
@@ -114,9 +113,9 @@ voice-tested.
 | then « Ah oui, reprends celui-là » (several results) | « Celui du matin ou celui du soir ? » | ❌ |
 | « Reprends le podcast que j'écoutais hier matin » (other things played since) | « Je mets *titre*. » | ❌ |
 | « Qu'est-ce que j'écoutais hier soir ? » | Names the item, and where if not on the Radio | ❌ |
-| « Reprends le podcast d'hier matin » (stopped halfway, other things played since) | « Je reprends *titre* là où tu en étais. » | ❌ — restarts from the beginning until stage 2 |
+| « Reprends le podcast d'hier matin » (stopped halfway, other things played since) | « Je reprends *titre* là où tu en étais. » | ✅ — voice-tested 2026-12-30 with « tout à l'heure » (M4A episode, resumed after France Culture); not yet with an older day |
 | « J'ai écouté quoi mardi ? » (nothing recorded) | « Je n'ai rien noté pour mardi. » | ❌ |
-| Same questions, for something started with the Radio's own buttons or menus | Same answers | ❌ — only plays started by the assistant are recorded |
+| Same questions, for something started with the Radio's own buttons or menus | Same answers | ✅ — 2026-12-30: podcast started from the Radio's menu, resumed by voice |
 
 ## Notes for phase 2 design
 
