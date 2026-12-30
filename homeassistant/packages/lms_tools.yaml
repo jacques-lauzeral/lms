@@ -193,8 +193,8 @@ script:
       user. If they then pick one ("yes, that one", "the morning one", "the one about X"), call
       LMS - Play anything with that entry's id as history_id; if several entries fit, ask one
       short question first. If they asked straight away to resume something and there is only
-      one result, play it without asking. Never say an id aloud. Playback restarts from the
-      beginning. A plain "resume" ("reprends") after a pause is LMS - Control playback instead.
+      one result, play it without asking. Never say an id aloud. Podcasts resume where they
+      stopped, everything else restarts from the beginning. A plain "resume" ("reprends") after a pause is LMS - Control playback instead.
     mode: parallel
     fields:
       when:

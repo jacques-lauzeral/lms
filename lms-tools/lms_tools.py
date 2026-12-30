@@ -31,6 +31,7 @@ import html
 import json
 import os
 import re
+import socket
 import subprocess
 import time
 import threading
@@ -68,6 +69,12 @@ YT_DEFAULT = [{"name": "Énigmes et aventures", "source": "Enigmes et aventures 
 OWN_PODCASTS = os.path.join(STATE_DIR, "podcasts.json")
 HISTORY_FILE = os.path.join(STATE_DIR, "history.json")
 HISTORY_DAYS = 90
+LMS_CLI_PORT = int(os.environ.get("LMS_CLI_PORT", "9090"))  # LMS playback notifications
+PING_SEC = 30          # how often the position of what's playing is read
+SAVE_SEC = 60          # how often it is written to disk (SD card)
+FALSE_START_SEC = 120  # shorter plays are ignored in answers
+RESUME_BACK_SEC = 15   # a podcast resumes a little before the saved position
+NEARLY_DONE_SEC = 120  # less than this left: finished, start again from the beginning
 SEEN_FILE = os.path.join(STATE_DIR, "seen.json")
 HEARD_FILE = os.path.join(STATE_DIR, "heard.json")
 LMS_PODCAST_PAGE = LMS_URL.rsplit("/", 1)[0] + "/settings/server/plugins/Podcast/settings/basic.html"
@@ -222,14 +229,37 @@ def _history():
         return _history_locked()
 
 
-def _log_play(kind, name, player, show=None, url=None):
+def _log_play(kind, name, player, show=None, url=None, origin="assistant"):
     now = _now().timestamp()
     with _lock:
         hist = _history_locked()
         # The newest ID is always in the file (the new entry is never pruned), so IDs aren't reused.
-        hist.append({"id": max((h["id"] for h in hist), default=0) + 1, "at": now, "kind": kind,
-                     "name": name, "show": show, "url": url, "player": player, "origin": "assistant"})
+        entry = {"id": max((h["id"] for h in hist), default=0) + 1, "at": now, "kind": kind,
+                 "name": name, "show": show, "url": url, "player": player, "origin": origin}
+        hist.append(entry)
         _save_json(HISTORY_FILE, [h for h in hist if h["at"] >= now - HISTORY_DAYS * 86400])
+    return entry
+
+
+def _update_entry(entry_id, **fields):
+    with _lock:
+        hist = _history_locked()
+        for h in hist:
+            if h["id"] == entry_id:
+                h.update(fields)
+                _save_json(HISTORY_FILE, hist)
+                return
+
+
+def _media_key(url):
+    """Same key for the same item, however it was started (Radio menu, podrelay, YouTube link)."""
+    u = re.sub(r"^podcast://", "", url or "")
+    m = re.search(r"/yt/audio\?id=([\w-]{11})", u)
+    vid = m.group(1) if m else video_id(u) if "youtu" in u else None
+    if vid:
+        return f"yt:{vid}"
+    m = re.match(r"https?://[^/]+/audio\?url=(.+)$", u)
+    return urllib.parse.unquote(m.group(1)) if m else u
 
 
 def _mark_heard(kind, show, episode_id):
@@ -982,13 +1012,15 @@ def r_recent(p):
         hist = [h for h in hist if _in_period(h["at"], days, part)]
     if kind in KINDS:
         hist = [h for h in hist if h["kind"] == KINDS[kind]]
+    # Listening time is unknown for older entries and until playback has really started: kept.
+    hist = [h for h in hist if h.get("listened") is None or h["listened"] >= FALSE_START_SEC]
     if player:
         hist = [h for h in hist if norm(player) in norm(h.get("player"))]
     if show:
         hist = [h for h in hist if _matches_show(h, show)]
     latest = {}
     for h in hist:  # oldest first: the latest play of an item replaces the earlier ones
-        key = (h["kind"], h.get("url") or norm(h["name"]))
+        key = (h["kind"], _media_key(h.get("url")) or norm(h["name"]))
         latest.pop(key, None)
         latest[key] = h
     items = list(latest.values())[-limit:]
@@ -1057,14 +1089,231 @@ def _replay(history_id, player_name):
         show, url = _find_played_episode(h)
     if not url:
         raise gone
+    position = _saved_position(url) if kind == "podcast" else None
     if kind == "youtube":
         pl = yt_play(video_id(url), h["name"], player_name)
     else:
         pl = get_player(player_name)
         lms(["playlist", "play", relay(url), h["name"]], pl["id"])
     _log_play(kind, h["name"], pl["name"], show=show, url=url)
-    return {"say": _say_playing(f"« {h['name']} »", pl["name"]), "playing": h["name"], "show": show,
-            "player": pl["name"], "source": kind}
+    say = _say_playing(f"« {h['name']} »", pl["name"])
+    resumed = bool(position) and _jump_when_playing(pl, _media_key(url), position)
+    if resumed:
+        say = say[:-1].replace("Je mets", "Je reprends", 1) + ", là où tu en étais."
+    return {"say": say, "playing": h["name"], "show": show, "player": pl["name"], "source": kind,
+            "resumed": resumed}
+
+
+def _saved_position(url):
+    """Where to resume a podcast episode, in seconds; None = from the beginning."""
+    key = _media_key(url)
+    for h in reversed(_history()):
+        if h.get("position") is not None and _media_key(h.get("url")) == key \
+                and (h.get("listened") or 0) >= FALSE_START_SEC:
+            if h.get("duration") and h["duration"] - h["position"] < NEARLY_DONE_SEC:
+                return None
+            return max(0, int(h["position"]) - RESUME_BACK_SEC) or None
+    return None
+
+
+def _jump_when_playing(pl, key, target):
+    """LMS silently ignores a jump sent before the episode is really playing, and for a moment shows
+    the new episode with the previous item's time. So: wait, jump, check, and retry if ignored."""
+    waited = 0.0
+    while waited < 15:
+        _sleep(0.3)
+        waited += 0.3
+        st = _item_status(pl["id"])
+        if _item_key(st) != key or st.get("mode") != "play" or not st.get("can_seek") or not st.get("duration") \
+                or not 0 < float(st.get("time") or 0) < waited + 2:
+            continue
+        lms(["time", target], pl["id"])
+        _sleep(1)
+        waited += 1
+        st = _item_status(pl["id"])
+        if _item_key(st) == key and abs(float(st.get("time") or 0) - target) < 10:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- LMS listener
+_sleep = time.sleep  # replaced in tests
+
+
+def _item_status(player_id):
+    return lms(["status", "-", 1, "tags:uleda"], player_id)
+
+
+def _item(st):
+    return (st.get("playlist_loop") or [{}])[0]
+
+
+def _item_key(st):
+    item = _item(st)
+    if item.get("album_id") and not int(st.get("remote") or 0):
+        return f"album:{item['album_id']}"
+    return _media_key(item.get("url"))
+
+
+def _identify(st):
+    """What a play started on the device is -> (kind, name, show, url)."""
+    item, key = _item(st), _item_key(st)
+    raw = item.get("url") or ""
+    url = re.sub(r"^podcast://", "", raw)
+    title = item.get("title") or st.get("current_title") or url
+    if key.startswith("yt:"):
+        vid = key[3:]
+        show = next((sh["name"] for sh in yt_shows()
+                     if any(e["id"] == vid for e in _yt_eps.get(slug(sh["name"]), ([], 0))[0])), None)
+        return "youtube", _without_duration(title), show, yt_link(vid)
+    if key.startswith("album:"):
+        a = next((a for a in albums() if f"album:{a['id']}" == key), {})
+        return "music", a.get("album") or item.get("album") or title, a.get("artist") or item.get("artist"), key
+    if not int(st.get("remote") or 0):
+        return "music", title, item.get("artist"), url
+    if raw.startswith("podcast://") or key != url:
+        return "podcast", title, None, url
+    station = next((s for s in stations() if s.get("url") and _media_key(s["url"]) == key), None)
+    if station:
+        return "station", station["name"], None, url
+    return "unknown", title, None, url
+
+
+def _without_duration(title):
+    """The Radio's YouTube menu shows « title (56 min) »."""
+    return re.sub(r" \((?:\d+h\d\d|\d+ min)\)$", "", title)
+
+
+def _find_show(entry_id, key):
+    """Looks an episode up in the followed feeds to complete its history entry (slow: network)."""
+    for pod in all_podcasts():
+        try:
+            _, eps = parse_feed(pod["feed"])
+        except UserError:
+            continue
+        for e in eps:
+            if _media_key(e["url"]) == key:
+                _update_entry(entry_id, kind="podcast", show=pod["name"], name=e["title"])
+                return
+
+
+def _find_show_later(entry_id, key):
+    threading.Thread(target=_find_show, args=(entry_id, key), daemon=True).start()
+
+
+class Listener:
+    """Follows playback in LMS to complete the history: plays started on the device itself,
+    listening time, and position in podcasts. See docs/history-design.md for what LMS sends."""
+    ADOPT_SEC = 120      # an assistant play can take a while to start (YouTube)
+    CONTINUE_SEC = 1800  # same item again within this time: same entry
+
+    def __init__(self):
+        self.current = {}  # player id -> entry being played
+
+    def run(self):
+        while True:
+            try:
+                self._session()
+            except Exception as e:  # noqa: BLE001 - the history must never stop for good
+                print(f"listener: {e!r}, reconnecting", flush=True)
+            _sleep(10)
+
+    def _session(self):
+        host = urllib.parse.urlsplit(LMS_URL).hostname
+        with socket.create_connection((host, LMS_CLI_PORT), timeout=10) as conn:
+            conn.sendall(b"subscribe playlist,pause,mode,stop,power\n")
+            conn.settimeout(5)
+            print("listener: connected to LMS", flush=True)
+            for p in players():
+                if p["connected"]:
+                    self.observe(p["id"], attach=True)
+            buf = b""
+            while True:
+                try:
+                    data = conn.recv(4096)
+                    if not data:
+                        raise OSError("connection closed by LMS")
+                    buf += data
+                except socket.timeout:
+                    pass
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    self.on_event([urllib.parse.unquote(x) for x in line.decode("utf-8", "replace").split(" ")])
+                self.ping()
+
+    def on_event(self, fields):
+        if len(fields) < 2 or fields[0] == "subscribe":
+            return
+        if fields[1:3] == ["playlist", "newsong"]:
+            self.observe(fields[0], started=True)
+        elif fields[1] in ("pause", "mode", "stop", "power"):
+            self.observe(fields[0])
+
+    def ping(self):
+        now = _now().timestamp()
+        for pid, cur in list(self.current.items()):
+            if cur["active"] and now - cur["seen"] >= PING_SEC:
+                self.observe(pid)
+
+    def observe(self, pid, started=False, attach=False):
+        """started: LMS says a new item has really begun (« newsong »), the only reliable moment: just
+        before it, LMS shows the new item with the previous one's time."""
+        st, now = _item_status(pid), _now().timestamp()
+        key, pos, mode = _item_key(st), float(st.get("time") or 0), st.get("mode")
+        # When the Radio is switched off LMS sends nothing and keeps saying "play", time frozen.
+        on = bool(int(st.get("player_connected") or 0) and int(st.get("power") or 0))
+        playing = on and mode == "play"
+        if key and on and (started or (attach and playing)):
+            self._start(pid, st, key, pos, now)
+        cur = self.current.get(pid)
+        if not cur or cur["key"] != key:
+            return
+        if cur["playing"] and abs(pos - cur["time"]) > 0.5:
+            cur["listened"] += min(max(0, now - cur["seen"]), 2 * PING_SEC)
+        if on and pos > 0 and cur["kind"] in ("podcast", "unknown"):
+            cur["position"] = pos
+            cur["duration"] = float(st.get("duration") or 0) or None
+        cur.update(time=pos, seen=now, playing=playing, active=mode == "play", paused=mode == "pause")
+        if not playing or now - cur["saved"] >= SAVE_SEC:
+            self._save(cur, now)
+
+    def _start(self, pid, st, key, pos, now):
+        cur, player = self.current.get(pid), st.get("player_name") or ""
+        last = next((h for h in reversed(_history()) if norm(h["player"]) == norm(player)), None)
+        entry = None
+        if last and last.get("origin") == "assistant" and "listened" not in last \
+                and now - last["at"] < self.ADOPT_SEC \
+                and (_media_key(last.get("url")) == key or (last["kind"] == "station" and not last.get("url"))):
+            entry = last  # started by the assistant: complete its entry
+        elif cur and cur["key"] == key and (cur["paused"] or now - cur["seen"] < self.CONTINUE_SEC):
+            # Resume after a pause, next track of the album, next programme on the station.
+            cur.update(time=pos, seen=now)
+            return
+        elif not cur and last and _media_key(last.get("url")) == key \
+                and now - last["at"] - (last.get("listened") or 0) < self.CONTINUE_SEC:
+            entry = last  # lms-tools was restarted during playback
+        if cur:
+            self._save(cur, now)
+        if not entry:
+            kind, name, show, url = _identify(st)
+            entry = _log_play(kind, name, player, show=show, url=url, origin="device")
+            if kind in ("podcast", "unknown"):
+                _find_show_later(entry["id"], key)
+        cur = self.current[pid] = {
+            "id": entry["id"], "key": key, "kind": entry["kind"], "listened": entry.get("listened") or 0,
+            "position": entry.get("position"), "duration": entry.get("duration"), "time": pos, "seen": now,
+            "playing": True, "active": True, "paused": False, "saved": now}
+        self._save(cur, now)
+
+    @staticmethod
+    def _save(cur, now):
+        fields = {"listened": round(cur["listened"])}
+        if cur["position"] is not None:
+            fields.update(position=round(cur["position"]), duration=cur["duration"] and round(cur["duration"]))
+        if fields != cur.get("written"):
+            _update_entry(cur["id"], **fields)
+            cur["written"] = fields
+        cur["saved"] = now
 
 
 # ---------------------------------------------------------------- follow / unfollow
@@ -1530,7 +1779,7 @@ def _last_kind(pl):
 
 def _is_live(st, pl):
     kind, _ = _last_kind(pl)
-    if kind:
+    if kind and kind != "unknown":
         return kind == "station"
     return int(st.get("remote") or 0) == 1 and not float(st.get("duration") or 0)
 
@@ -1562,7 +1811,7 @@ def _now_playing(pl, st):
     item = (st.get("playlist_loop") or [{}])[0]
     parts = []
     for x in (hist_name, st.get("current_title"), item.get("title"), item.get("artist")):
-        x = (x or "").strip()
+        x = _without_duration((x or "").strip())
         if x and not re.search(r"\.(aac|mp3|m4a|ogg|flac)$|^https?://", x, re.I) \
                 and norm(x) not in [norm(y) for y in parts]:
             parts.append(x)
@@ -1749,4 +1998,5 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     print(f"lms-tools on http://{LISTEN}:{PORT} -> {LMS_URL}", flush=True)
     threading.Thread(target=migrate_own_feeds, daemon=True).start()
+    threading.Thread(target=Listener().run, daemon=True).start()
     ThreadingHTTPServer((LISTEN, PORT), Handler).serve_forever()

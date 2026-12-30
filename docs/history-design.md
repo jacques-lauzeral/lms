@@ -1,7 +1,7 @@
 # Listening history — design
 
-Status: **approved 2026-12-30**. Stage 1 (questions by date, replay) implemented; stage 2 (LMS
-listener) not started.
+Status: **approved 2026-12-30**. Stage 1 (questions by date, replay) deployed; stage 2 (LMS
+listener, resuming) implemented with offline tests, not deployed yet.
 
 Spec: the "Listening history" section of `tests/scenarios.md`.
 
@@ -44,7 +44,7 @@ saved position").
 | `kind` | `podcast` / `music` / `station` / `youtube` / `unknown` | `unknown` is new |
 | `name` | episode, album or station | exists |
 | `show` | podcast/YouTube show, or album artist | new |
-| `url` | original address (not the podrelay one); album ID for music | new |
+| `url` | address given to LMS, without `podcast://`; `album:<id>` for music | new; compared by its original address, podrelay removed |
 | `player` | `Radio` | exists |
 | `origin` | `assistant` / `device` | new |
 | `listened` | seconds actually played | new, stage 2 |
@@ -71,12 +71,27 @@ the Radio's buttons and menus, and what measures `listened`.
 Notifications alone aren't enough: when something else is started or the Radio is switched off, the
 position may already be gone, and a power cut may send nothing. So:
 
-- **Ping**: while a podcast is playing, and only then, lms-tools asks LMS for the position every
-  **30 seconds**. It is written to `history.json` about **once a minute**, to spare the SD card.
+- **Ping**: while something is playing, lms-tools asks LMS for the position every **30 seconds**
+  (stations and albums too: it's the only way to notice that the Radio was switched off). It is written to `history.json` about **once a minute**, to spare the SD card.
 - **Pause**: the exact position is saved immediately.
 - The same ping measures `listened`, used by the 2-minute rule.
 
 At worst, about a minute of position is lost.
+
+### What LMS really sends (captured on the Radio, 2026-12-30)
+
+| Action on the Radio | LMS sends | Consequence |
+|---|---|---|
+| Preset | a burst of about 10 messages, « newsong » last, up to 8 s later | only « newsong » starts an entry |
+| Podcast from the menu | address prefixed with `podcast://` | prefix removed |
+| Pause | exact position, at once | saved |
+| Resume | « newsong » again, twice | same item: same entry |
+| Album, next track | album ID with each track | same album: same entry |
+| YouTube menu | title ending in « (56 min) » | duration removed |
+| Switch off | **nothing**; still "play", power on, time frozen, only `player_connected` is 0 | detected by the ping |
+
+Just before « newsong », LMS shows the new item with the previous one's time: positions are ignored
+until then.
 
 ### Finding the type of a play started on the device
 
@@ -152,8 +167,7 @@ descriptions say so, and tell the model never to read an `id` aloud.
 
 ## To check first
 
-1. Which LMS notifications arrive, with which details, for each case: podcast from the Radio's
-   menu, preset button, album, YouTube menu. Playing these makes sound on the Radio.
+1. ~~Which LMS notifications arrive, with which details~~ — done, see "What LMS really sends".
 2. That the assistant's follow-up question keeps the conversation open on the voice device, so
    « celui du matin » reaches the model with the previous exchange.
 

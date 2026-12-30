@@ -519,6 +519,254 @@ class TestHistory(Base):
         self.assertEqual(self.lms.played(), [])
 
 
+class TestListener(Base):
+    """LMS messages and states as captured on the Radio on 2026-12-30."""
+    PID = "aa:01"
+    PODCAST = "podcast://http://192.168.0.241:9080/audio?url=https://media.radiofrance-podcast.net/a.mp3"
+
+    def setUp(self):
+        super().setUp()
+        self._hooks = (t._now, t._sleep, t._find_show_later)
+        self.now = datetime.datetime(2026, 12, 30, 9, 0)
+        t._now = lambda: self.now
+        t._find_show_later = t._find_show  # at once instead of in the background
+        self.lms.status = {"player_name": "Radio", "player_connected": 1, "power": 1, "mode": "stop", "time": 0}
+        self.listener = t.Listener()
+
+    def tearDown(self):
+        t._now, t._sleep, t._find_show_later = self._hooks
+        super().tearDown()
+
+    def item(self, url, title="x", time=0.1, duration=3600, remote=1, **more):
+        self.lms.status.update(mode="play", time=time, duration=duration, remote=remote, can_seek=1,
+                               player_connected=1, power=1, current_title=title,
+                               playlist_loop=[dict(url=url, title=title, **more)])
+
+    def track(self, n):
+        self.item(f"file:///Tutu/{n}.mp3", f"Track {n}", remote=0, album="Kind of Blue", album_id="10",
+                  artist="Miles Davis")
+
+    def event(self, *fields):
+        self.listener.on_event([self.PID, *fields])
+
+    def start(self, *a, **k):
+        self.item(*a, **k)
+        self.event("playlist", "newsong", "x", "0")
+
+    def play_for(self, seconds):
+        """Playback goes on, with a ping opportunity every 5 seconds."""
+        for _ in range(seconds // 5):
+            self.now += datetime.timedelta(seconds=5)
+            if self.lms.status["mode"] == "play" and self.lms.status["player_connected"]:
+                self.lms.status["time"] += 5
+            self.listener.ping()
+
+    def pause(self):
+        self.lms.status["mode"] = "pause"
+        self.event("pause", "1", "", "")
+        self.event("playlist", "pause", "1")
+
+    def last(self):
+        return t._history()[-1]
+
+    def test_station_preset(self):
+        self.start("http://icecast.radiofrance.fr/franceinter-hifi.aac", "Affaires sensibles")
+        self.play_for(300)
+        self.start("http://icecast.radiofrance.fr/franceinter-hifi.aac", "Autre programme")
+        self.play_for(300)
+        self.assertEqual(len(t._history()), 1)
+        h = self.last()
+        self.assertEqual((h["kind"], h["name"], h["origin"]), ("station", "France Inter", "device"))
+        self.assertGreaterEqual(h["listened"], 540)
+        self.assertNotIn("position", h)
+
+    def test_podcast_from_the_menu_gets_its_show_and_title(self):
+        self.start(self.PODCAST, "01 - titre LMS")
+        h = self.last()
+        self.assertEqual((h["kind"], h["name"], h["show"]), ("podcast", "Ancien", "Les pieds sur terre"))
+        self.assertFalse(h["url"].startswith("podcast://"))
+
+    def test_podcast_of_a_followed_feed_without_prefix(self):
+        self.start("https://media.radiofrance-podcast.net/b.mp3")
+        self.assertEqual((self.last()["kind"], self.last()["show"]), ("podcast", "Les pieds sur terre"))
+
+    def test_unknown_address(self):
+        self.start("https://ex.org/truc.mp3", "Truc")
+        self.play_for(200)
+        self.assertEqual((self.last()["kind"], self.last()["name"]), ("unknown", "Truc"))
+        self.assertEqual(t.r_recent({"kind": "podcast"})["recent"], [])
+        self.assertEqual(len(t.r_recent({})["recent"]), 1)
+
+    def test_pause_saves_the_exact_position_and_resume_keeps_the_entry(self):
+        self.start(self.PODCAST)
+        self.play_for(230)
+        self.lms.status["time"] = 231.88
+        self.pause()
+        self.assertEqual((self.last()["position"], self.last()["duration"]), (232, 3600))
+        listened = self.last()["listened"]
+        self.now += datetime.timedelta(hours=2)
+        self.lms.status["mode"] = "play"
+        self.event("mode", "play")
+        for _ in range(2):
+            self.event("playlist", "newsong", "x", "0")
+        self.play_for(60)
+        self.pause()
+        self.assertEqual(len(t._history()), 1)
+        self.assertAlmostEqual(self.last()["listened"], listened + 60, delta=10)
+
+    def test_album_is_one_entry(self):
+        for n in (1, 2, 3):
+            self.track(n)
+            self.event("playlist", "newsong", "x", str(n))
+            self.play_for(300)
+        self.assertEqual(len(t._history()), 1)
+        h = self.last()
+        self.assertEqual((h["kind"], h["name"], h["show"], h["url"]), ("music", "Kind of Blue", "Miles Davis", "album:10"))
+        t.r_play({"history_id": h["id"]})
+        self.assertEqual(self.lms.played()[-1], ["playlistcontrol", "cmd:load", "album_id:10"])
+
+    def test_leftover_time_of_the_previous_item_is_ignored(self):
+        self.start(self.PODCAST)
+        self.play_for(600)
+        self.item("https://media.radiofrance-podcast.net/b.mp3", time=45.2)  # LMS before "newsong"
+        self.event("playlist", "stop")
+        self.event("stop")
+        self.play_for(30)
+        self.start("https://media.radiofrance-podcast.net/b.mp3")
+        first, second = t._history()
+        self.assertAlmostEqual(first["position"], 600, delta=31)
+        self.assertLess(second.get("position", 0), 1)
+
+    def test_youtube_menu_title_without_duration(self):
+        self.start("http://192.168.0.241:8765/yt/audio?id=eYHMOwSr6kg", "le cœur a ses raisons (56 min)")
+        h = self.last()
+        self.assertEqual((h["kind"], h["name"]), ("youtube", "le cœur a ses raisons"))
+        self.assertEqual(h["url"], "https://www.youtube.com/watch?v=eYHMOwSr6kg")
+        self.assertEqual(t._without_duration("Titre (1h02)"), "Titre")
+
+    def test_radio_switched_off_without_any_message(self):
+        self.start(self.PODCAST)
+        self.play_for(300)
+        self.lms.status["player_connected"] = 0  # still "play" and power 1, time frozen
+        self.play_for(3600)
+        self.assertAlmostEqual(self.last()["listened"], 300, delta=31)
+        self.assertAlmostEqual(self.last()["position"], 300, delta=31)
+
+    def test_assistant_play_is_recorded_once(self):
+        t.r_play({"what": "enigmes et aventures", "episode": "mauvais contact"})
+        self.now += datetime.timedelta(seconds=13)
+        self.start("http://192.168.0.241:8765/yt/audio?id=lVL0dH9iqFs", "Mauvais contact")
+        self.play_for(200)
+        self.assertEqual(len(t._history()), 1)
+        self.assertEqual(self.last()["origin"], "assistant")
+        self.assertGreater(self.last()["listened"], 120)
+
+    def test_false_starts_are_not_listed(self):
+        self.start("http://icecast.radiofrance.fr/franceinter-hifi.aac")
+        self.play_for(60)
+        self.track(1)
+        self.event("playlist", "newsong", "x", "0")
+        self.play_for(300)
+        self.pause()
+        self.assertEqual(len(t._history()), 2)
+        self.assertEqual([h["name"] for h in t.r_recent({})["recent"]], ["Kind of Blue"])
+
+    def test_disk_is_written_about_once_a_minute(self):
+        writes = []
+        real, t._update_entry = t._update_entry, lambda *a, **k: writes.append(k)
+        try:
+            self.start(self.PODCAST)
+            writes.clear()
+            self.play_for(600)
+        finally:
+            t._update_entry = real
+        self.assertLessEqual(len(writes), 10)
+        self.assertGreaterEqual(len(writes), 8)
+
+    def test_service_restarted_during_playback(self):
+        self.start(self.PODCAST)
+        self.play_for(300)
+        self.listener = t.Listener()
+        self.listener.observe(self.PID, attach=True)
+        self.play_for(300)
+        self.assertEqual(len(t._history()), 1)
+        self.assertGreater(self.last()["listened"], 480)
+
+    def test_nothing_recorded_when_attaching_to_a_stopped_or_absent_player(self):
+        self.listener.observe(self.PID, attach=True)
+        self.item(self.PODCAST)
+        self.lms.status["player_connected"] = 0
+        self.listener.observe(self.PID, attach=True)
+        self.assertEqual(t._history(), [])
+
+    # -- resuming
+    def listened_to(self, position, duration=3600, listened=600):
+        e = t._log_play("podcast", "Ancien", "Salon", show="Les pieds sur terre",
+                        url="http://192.168.0.241:9080/audio?url=https%3A%2F%2Fmedia.radiofrance-podcast.net%2Fa.mp3")
+        t._update_entry(e["id"], position=position, duration=duration, listened=listened)
+        return e["id"]
+
+    def simulate_start(self, ignored_jumps=0, starts=True):
+        """After « playlist play »: leftover time first, then real playback; early jumps are ignored."""
+        self.jumps, state = [], {"t": 0.0}
+        real = self.lms.__call__
+
+        def lms(cmd, player=""):
+            if cmd[0] == "time":
+                self.jumps.append(cmd[1])
+                if len(self.jumps) > ignored_jumps:
+                    self.lms.status["time"] = cmd[1]
+            return real(cmd, player)
+
+        def sleep(sec):
+            state["t"] += sec
+            if state["t"] < 1:
+                self.item(self.PODCAST, time=45.2)
+            elif state["t"] < 2 or not starts:
+                self.item(self.PODCAST, time=0, duration=None)
+            elif not self.jumps or len(self.jumps) <= ignored_jumps:
+                self.item(self.PODCAST, time=state["t"] - 2 + 0.1)
+        t.lms, t._sleep = lms, sleep
+
+    def test_resume_a_little_before_the_saved_position(self):
+        i = self.listened_to(1200)
+        self.simulate_start()
+        r = t.r_play({"history_id": i})
+        self.assertEqual(self.jumps, [1185])
+        self.assertEqual(r["say"], "Je reprends « Ancien », là où tu en étais.")
+
+    def test_ignored_jump_is_retried(self):
+        i = self.listened_to(1200)
+        self.simulate_start(ignored_jumps=1)
+        self.assertTrue(t.r_play({"history_id": i})["resumed"])
+        self.assertEqual(self.jumps, [1185, 1185])
+
+    def test_failed_jump_is_not_claimed(self):
+        i = self.listened_to(1200)
+        for kw in ({"ignored_jumps": 99}, {"starts": False}):
+            self.simulate_start(**kw)
+            r = t.r_play({"history_id": i})
+            self.assertFalse(r["resumed"])
+            self.assertEqual(r["say"], "Je mets « Ancien ».")
+
+    def test_no_jump_when_finished_or_barely_started_or_unknown(self):
+        for args in ((3550,), (10,), (None,), (900, 3600, 30)):
+            with self.subTest(args):
+                os.remove(t.HISTORY_FILE) if os.path.exists(t.HISTORY_FILE) else None
+                i = self.listened_to(*args)
+                self.simulate_start()
+                self.assertFalse(t.r_play({"history_id": i})["resumed"])
+                self.assertEqual(self.jumps, [])
+
+    def test_latest_real_position_counts(self):
+        i = self.listened_to(600)
+        self.listened_to(1500)
+        self.listened_to(5, listened=5)  # false start
+        self.simulate_start()
+        t.r_play({"history_id": i})
+        self.assertEqual(self.jumps, [1485])
+
+
 class TestLmsForm(unittest.TestCase):
     PAGE = """<form name="settingsForm" id="settingsForm" method="post" action="/x">
       <input type="hidden" name="page" value="PLUGIN_PODCAST">

@@ -48,7 +48,7 @@ tools exist.
 - [ ] Listening history ("ce que j'écoutais hier", "pas encore écouté")
       — design approved (`docs/history-design.md`); stage 1 (questions by date, replay) deployed
       and voice-tested 2026-12-30; stage 2 (plays started on the Radio itself, resuming at the saved
-      position) to do
+      position) implemented, to be deployed and voice-tested
 - [ ] Per-room default player (currently: single global default, the Radio)
 - [ ] Per-show podcast feed-quality override: let the household flag "ça ne ressemble pas à un
       épisode de cette émission" (e.g. Radio France cross-promo items spliced into a feed, whose
