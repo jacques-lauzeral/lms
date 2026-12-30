@@ -59,7 +59,8 @@ French and due for translation (see "Known conflicts with these guidelines" belo
   Integrations: Squeezebox (192.168.0.241), Wyoming ×4, Google Generative AI (free tier, preferred
   assistant), Radio Browser, Google Cast.
   Voice assistant "Google AI" uses our add-on `custom_components/friendly_assist` ("Assistant maison",
-  configured in `packages/voice_assistant.yaml`) for conversation and speech recognition: Gemini
+  configured in `packages/voice_assistant.yaml`) for conversation, speech recognition and voice (rewrites
+  « 16 h 48 » etc. before Piper reads it, `spoken.py`): Gemini
   first, then a second Gemini model, then a plain French sentence.
   AI agent tools = scripts in `homeassistant/packages/lms_tools.yaml`, calling lms-tools via
   `rest_command.lms_tools`. **Every new script must be exposed to Assist** (manually, in the UI).

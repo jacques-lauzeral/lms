@@ -134,6 +134,6 @@ Add-on `homeassistant/custom_components/friendly_assist` (config: `packages/voic
       Google 3.1 took 2.3–2.5 s or failed; the 3.5 backup about 1 s once asked, but 7.5 s in the
       slow case. To consider: 3.5 first or `speech_patience: 1`; the device's end-of-speech setting
       on "aggressive" (2.5 to 7.6 s between wake-up and end of sentence)
-- [ ] Natural reading of times (« 16 h 48 » heard as « 16 heures 48 »), degrees and « n° »: built
-      (`spoken.py`, `voice.py`); to deploy, then choose "Assistant maison" as text-to-speech
+- [x] Natural reading of times (« 16 h 48 » heard as « 16 heures 48 »), degrees and « n° »
+      (`spoken.py`, `voice.py`); time voice-tested 2026-12-30
 - [ ] Hear the apology on a simulated Gemini failure (postponed by the user)
