@@ -12,11 +12,51 @@ import tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import friendly_assist as fa
 from homeassistant import core, loader
-from homeassistant.components import conversation
+from homeassistant.components import conversation, stt
+from homeassistant.components.stt.const import DATA_COMPONENT as STT_COMPONENT
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import chat_session, entity_component, llm
 from homeassistant.components.conversation.const import DATA_COMPONENT
 MSG = "Désolé, test."
+UNCLEAR = "Pas compris, test."
+class Ear(stt.SpeechToTextEntity):
+    """Fake engine: "ok", "503" (error result), "empty", "bug" (after the first chunk) or "bad" (language)."""
+    supported_formats = [stt.AudioFormats.WAV]; supported_codecs = [stt.AudioCodecs.PCM]
+    supported_bit_rates = [stt.AudioBitRates.BITRATE_16]; supported_channels = [stt.AudioChannels.CHANNEL_MONO]
+    supported_sample_rates = [stt.AudioSampleRates.SAMPLERATE_16000]
+    def __init__(self, name): self._attr_name = name; self.entity_id = f"stt.{name}"; self.mode = "ok"; self.heard = None
+    @property
+    def supported_languages(self): return ["en-US"] if self.mode == "bad" else ["fr-FR"]
+    async def async_process_audio_stream(self, metadata, stream):
+        self.heard = b""
+        async for chunk in stream:
+            self.heard += chunk
+            if self.mode == "bug": raise RuntimeError("boom")
+        if self.mode == "503": return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
+        return stt.SpeechResult("" if self.mode == "empty" else f"{self._attr_name}:{self.heard.decode()}", stt.SpeechResultState.SUCCESS)
+async def check_speech(hass):
+    one, two = Ear("un"), Ear("deux")
+    meta = stt.SpeechMetadata(language="fr-FR", format=stt.AudioFormats.WAV, codec=stt.AudioCodecs.PCM, bit_rate=stt.AudioBitRates.BITRATE_16, sample_rate=stt.AudioSampleRates.SAMPLERATE_16000, channel=stt.AudioChannels.CHANNEL_MONO)
+    ear = stt.async_get_speech_to_text_entity(hass, "stt.friendly_assist")
+    async def mic(broken=False):
+        for c in (b"mets ", b"France ", b"Inter"):
+            await asyncio.sleep(0); yield c
+            if broken: raise TimeoutError("microphone")
+    async def listen(a="ok", b="ok", **kw):
+        one.mode, two.mode, one.heard, two.heard = a, b, None, None
+        r = await ear.internal_async_process_audio_stream(meta, mic(**kw))
+        assert r.result == stt.SpeechResultState.SUCCESS
+        print("speech", a, b, "->", r.text); return r.text
+    assert await listen() == fa.NOT_UNDERSTOOD  # no engine exists
+    await hass.data[STT_COMPONENT].async_add_entities([one, two])
+    assert ear.check_metadata(meta)
+    assert await listen() == "un:mets France Inter" and two.heard is None
+    for failure in ("503", "empty", "bug"):  # the backup always gets the whole recording
+        assert await listen(failure) == "deux:mets France Inter"
+    assert await listen("bad") == "deux:mets France Inter"
+    assert await listen("503", "503") == fa.NOT_UNDERSTOOD
+    try: await listen(broken=True); raise AssertionError("should fail")
+    except TimeoutError: assert two.heard is None  # as without the add-on
 async def main():
     from homeassistant import bootstrap, config_entries
     hass = core.HomeAssistant(tempfile.mkdtemp()); loader.async_setup(hass)
@@ -49,7 +89,8 @@ async def main():
             log.async_add_assistant_content_without_tools(conversation.AssistantContent(agent_id=self.entity_id, content=f"secours : {ui.text}"))
             return conversation.async_get_result_from_chat_log(ui, log)
     await hass.data[DATA_COMPONENT].async_add_entities([Fake()])
-    conf = fa.CONFIG_SCHEMA({"friendly_assist": {"name": "T", "agents": ["conversation.fake", "conversation.backup"], "error_message": MSG}})
+    hass.data[STT_COMPONENT] = entity_component.EntityComponent(logging.getLogger("s"), "stt", hass)
+    conf = fa.CONFIG_SCHEMA({"friendly_assist": {"name": "T", "agents": ["conversation.fake", "conversation.backup"], "error_message": MSG, "not_understood_message": UNCLEAR, "speech_engines": ["stt.un", "stt.absent", "stt.deux"]}})
     assert await fa.async_setup(hass, conf)
     cid = None
     async def say(text, agent="conversation.friendly_assist"):
@@ -86,6 +127,8 @@ async def main():
     hass.states.async_remove("conversation.fake"); await hass.data[DATA_COMPONENT].async_remove_entity("conversation.fake")
     assert await say("absent") == "secours : absent"
     assert await say("les deux bis") == MSG
+    assert await say(fa.NOT_UNDERSTOOD) == UNCLEAR
+    await check_speech(hass)
     print("direct features", hass.states.get("conversation.friendly_assist").attributes)
     print("ALL OK")
     await hass.async_stop(force=True)

@@ -1,7 +1,7 @@
 # Deployed to /opt/homeassistant/ha-config/packages/voice_assistant.yaml
-# Conversation agent in front of the AI services. They are tried in this order; when one fails
+# Conversation agent and speech recognition in front of the AI services. The services are tried in this order; when one fails
 # (overload, quota, no Internet) the next one answers, and if none can, a plain French sentence is
-# said. Used by choosing "Assistant maison" in Settings > Voice assistants > Google AI.
+# said. Used by choosing "Assistant maison" for both in Settings > Voice assistants > Google AI.
 friendly_assist:
   name: "Assistant maison"
   agents:
@@ -9,4 +9,10 @@ friendly_assist:
     # Backup, added in Settings > Devices & services > Google Generative AI with another model.
     # Skipped until it exists.
     - conversation.assistant_de_secours
+  speech_engines:
+    - stt.google_ai_stt
+    - stt.reconnaissance_de_secours  # same principle; also skipped until it exists
+    # Whisper (stt.faster_whisper) left out on purpose: poor accuracy, and it can turn a noise into a request.
   error_message: "Désolé, je n'arrive pas à répondre pour le moment. Réessaie dans quelques minutes."
+  # Overloaded or unclear speech: Home Assistant can't tell them apart.
+  not_understood_message: "Désolé, je n'ai pas compris. Réessaie dans un instant."

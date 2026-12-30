@@ -5,8 +5,10 @@ technical error aloud.
 An action is never done twice: once a tool has been called, no other agent is tried, and the tool's
 own ready-made sentence ("say", from lms-tools) is spoken instead of the missing answer.
 
-Configured in YAML (homeassistant/packages/voice_assistant.yaml); chosen as the conversation agent in
-Settings > Voice assistants. Technical errors go to the Home Assistant log.
+Speech recognition works the same way (speech.py), on one recording of what was said.
+
+Configured in YAML (homeassistant/packages/voice_assistant.yaml); chosen as the conversation agent
+and the speech recognition in Settings > Voice assistants. Technical errors go to the Home Assistant log.
 Agents that don't exist (yet) are skipped.
 """
 import logging
@@ -15,7 +17,10 @@ import voluptuous as vol
 
 from homeassistant.components import conversation
 from homeassistant.components.conversation.const import DATA_COMPONENT
+from homeassistant.components.stt.const import DATA_COMPONENT as STT_COMPONENT
 from homeassistant.helpers import config_validation as cv, intent
+
+from .speech import NOT_UNDERSTOOD, FriendlySpeechToText
 
 DOMAIN = "friendly_assist"
 _LOGGER = logging.getLogger(__name__)
@@ -26,7 +31,9 @@ CONFIG_SCHEMA = vol.Schema(
             {
                 vol.Required("name"): cv.string,
                 vol.Required("agents"): vol.All(cv.ensure_list, [cv.entity_id], vol.Length(min=1)),
+                vol.Required("speech_engines"): vol.All(cv.ensure_list, [cv.entity_id], vol.Length(min=1)),
                 vol.Required("error_message"): cv.string,
+                vol.Required("not_understood_message"): cv.string,
             }
         )
     },
@@ -38,7 +45,10 @@ async def async_setup(hass, config):
     """Add the agent described in the YAML configuration."""
     if conf := config.get(DOMAIN):
         await hass.data[DATA_COMPONENT].async_add_entities(
-            [FriendlyAgent(conf["name"], conf["agents"], conf["error_message"])]
+            [FriendlyAgent(conf["name"], conf["agents"], conf["error_message"], conf["not_understood_message"])]
+        )
+        await hass.data[STT_COMPONENT].async_add_entities(
+            [FriendlySpeechToText(conf["name"], conf["speech_engines"])]
         )
     return True
 
@@ -50,12 +60,13 @@ class FriendlyAgent(conversation.ConversationEntity):
     # As for the real agents: tells the voice pipeline that this agent can control the house.
     _attr_supported_features = conversation.ConversationEntityFeature.CONTROL
 
-    def __init__(self, name, agents, error_message):
+    def __init__(self, name, agents, error_message, not_understood_message):
         self._attr_name = name
         self._attr_unique_id = DOMAIN
         self.entity_id = f"conversation.{DOMAIN}"
         self._agents = agents
         self._error_message = error_message
+        self._not_understood_message = not_understood_message
 
     @property
     def supported_languages(self):
@@ -69,6 +80,8 @@ class FriendlyAgent(conversation.ConversationEntity):
 
     async def _async_handle_message(self, user_input, chat_log):
         """Each agent joins the open chat log (same conversation ID), so they share the history."""
+        if user_input.text == NOT_UNDERSTOOD:
+            return self._answer(user_input, chat_log, self._not_understood_message)
         start = len(chat_log.content)
         for agent in self._agents:
             if not conversation.async_get_agent_info(self.hass, agent):

@@ -2,10 +2,10 @@
   "domain": "friendly_assist",
   "name": "Friendly Assist",
   "codeowners": [],
-  "dependencies": ["conversation"],
+  "dependencies": ["conversation", "stt"],
   "documentation": "https://github.com/jacques-lauzeral/lms",
   "integration_type": "service",
   "iot_class": "calculated",
   "requirements": [],
-  "version": "1.0.0"
+  "version": "1.1.0"
 }
