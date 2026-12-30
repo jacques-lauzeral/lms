@@ -104,7 +104,8 @@ couldn't reach the Radio; "stop" sent to `play` started a YouTube search and pla
 
 ## Listening history
 
-Design: `docs/history-design.md` (proposal).
+Design: `docs/history-design.md`. Stage 1 is implemented with offline tests; statuses change once
+voice-tested.
 
 | Utterance | Expected answer | Status |
 |---|---|---|

@@ -1,6 +1,7 @@
-# Listening history — design proposal
+# Listening history — design
 
-Status: **proposal, not yet approved**. Nothing here is implemented.
+Status: **approved 2026-12-30**. Stage 1 (questions by date, replay) implemented; stage 2 (LMS
+listener) not started.
 
 Spec: the "Listening history" section of `tests/scenarios.md`.
 
@@ -87,6 +88,7 @@ No new tool: `recent` and `play` are extended.
 - Parts of the day: morning 5:00–14:00, afternoon 12:00–20:00, evening 18:00–2:00 the next day.
   In answers, a play in an overlap (12:00–14:00, 18:00–20:00) is described by its time (« vers
   13 heures », « vers 19 heures ») rather than by a part of the day.
+- A day runs from 2:00 to 2:00, so listening after midnight belongs to the evening before.
 - A `when` that isn't understood gets a short question back, never an unfiltered list.
 - The same item played several times in the period is returned once (latest play). Entries with no
   `listened` (older ones) are kept.
@@ -144,7 +146,7 @@ scenarios. Both scripts are already exposed to Assist.
 Resuming at the saved position: `listened` isn't enough (it isn't a position), so this needs a
 `position` field and a check that the Radio can jump inside a podcast, directly and via podrelay.
 
-## Open decisions for approval
+## Decisions approved 2026-12-30
 
 1. Evening 18:00–2:00 (overlaps the afternoon until 20:00).
 2. 90 days of history.

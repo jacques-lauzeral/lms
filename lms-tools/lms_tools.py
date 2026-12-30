@@ -15,13 +15,16 @@ Routes (GET, query-string parameters) — assistant-facing, intent-level:
   /my_library?what=&kind=           what = followed|new|unheard ; kind = all|podcast|youtube
   /follow?what=&kind=&source=       subscribe to a podcast or YouTube entry
   /unfollow?what=&kind=&confirm=    unsubscribe ; call again with confirm=true to actually remove
-  /recent?player=&limit=            what was played, where, when
+  /play?history_id=&player=         replay one exact entry returned by /recent
+  /recent?when=&kind=&show=&player=&limit=   what was played, where, when. when = French words
+                                     (« avant-hier », « hier soir », « lundi matin »...) or YYYY-MM-DD
 
 Infrastructure routes (not assistant tools):
   /health, /players
   /yt/menu                          adds the LMS "YouTube" favourite (one-time setup)
   /yt/menu.opml /yt/show.opml /yt/audio   menus and audio for the players (reachable from the LAN)
 """
+import datetime
 import difflib
 import email.utils
 import html
@@ -64,6 +67,7 @@ YT_DEFAULT = [{"name": "Énigmes et aventures", "source": "Enigmes et aventures 
                "filter": "Enigmes et aventures"}]
 OWN_PODCASTS = os.path.join(STATE_DIR, "podcasts.json")
 HISTORY_FILE = os.path.join(STATE_DIR, "history.json")
+HISTORY_DAYS = 90
 SEEN_FILE = os.path.join(STATE_DIR, "seen.json")
 HEARD_FILE = os.path.join(STATE_DIR, "heard.json")
 LMS_PODCAST_PAGE = LMS_URL.rsplit("/", 1)[0] + "/settings/server/plugins/Podcast/settings/basic.html"
@@ -195,11 +199,37 @@ def _say_playing(name, player):
     return f"Je mets {name} sur {player}."
 
 
-def _log_play(kind, name, player):
+def _now():
+    """Local time (replaced in tests)."""
+    return datetime.datetime.now()
+
+
+def _history_locked():
+    """Full history, oldest first; call with _lock held. Entries from before IDs existed get one."""
+    hist = _load_json(HISTORY_FILE, [])
+    if any("id" not in h for h in hist):
+        last = max((h.get("id", 0) for h in hist), default=0)
+        for h in hist:
+            if "id" not in h:
+                last += 1
+                h["id"] = last
+        _save_json(HISTORY_FILE, hist)
+    return hist
+
+
+def _history():
     with _lock:
-        hist = _load_json(HISTORY_FILE, [])
-        hist.append({"kind": kind, "name": name, "player": player, "at": time.time()})
-        _save_json(HISTORY_FILE, hist[-200:])
+        return _history_locked()
+
+
+def _log_play(kind, name, player, show=None, url=None):
+    now = _now().timestamp()
+    with _lock:
+        hist = _history_locked()
+        # The newest ID is always in the file (the new entry is never pruned), so IDs aren't reused.
+        hist.append({"id": max((h["id"] for h in hist), default=0) + 1, "at": now, "kind": kind,
+                     "name": name, "show": show, "url": url, "player": player, "origin": "assistant"})
+        _save_json(HISTORY_FILE, [h for h in hist if h["at"] >= now - HISTORY_DAYS * 86400])
 
 
 def _mark_heard(kind, show, episode_id):
@@ -283,7 +313,7 @@ def _play_station(f, player_name):
         lms(["playlist", "play", f["url"], f["name"]], pl["id"])
     else:
         lms(["favorites", "playlist", "play", f"item_id:{f['id']}"], pl["id"])
-    _log_play("station", f["name"], pl["name"])
+    _log_play("station", f["name"], pl["name"], url=f.get("url"))
     return {"say": _say_playing(f["name"], pl["name"]), "playing": f["name"], "player": pl["name"], "source": "station"}
 
 
@@ -344,7 +374,7 @@ def _album_candidates():
 def _play_album(a, player_name):
     pl = get_player(player_name)
     lms(["playlistcontrol", "cmd:load", f"album_id:{a['id']}"], pl["id"])
-    _log_play("music", a["album"], pl["name"])
+    _log_play("music", a["album"], pl["name"], show=a["artist"], url=f"album:{a['id']}")
     return {"say": _say_playing(a["album"], pl["name"]), "playing": a["album"], "artist": a["artist"],
             "player": pl["name"], "source": "music"}
 
@@ -630,7 +660,7 @@ def _play_podcast_episode(pod, episode_sel, player_name):
     pl = get_player(player_name)
     lms(["playlist", "play", relay(ep["url"]), ep["title"]], pl["id"])
     _mark_heard("podcast", pod["name"], ep["id"])
-    _log_play("podcast", ep["title"], pl["name"])
+    _log_play("podcast", ep["title"], pl["name"], show=pod["name"], url=ep["url"])
     return {"say": _say_playing(ep["title"], pl["name"]), "playing": ep["title"], "date": ep["date"],
             "show": pod["name"], "player": pl["name"], "source": "podcast"}
 
@@ -818,18 +848,223 @@ def _my_library_unheard(kind):
     return {"say": f"Pas encore écouté : {names}.", "unheard": items}
 
 
+# ---------------------------------------------------------------- listening history
+# A day runs from 2:00 to 2:00, so listening after midnight belongs to the evening before.
+DAY_START = 2
+# Parts of the day overlap on purpose: 13:00 is both morning and afternoon (docs/history-design.md).
+DAY_PARTS = {"matin": (5, 14), "matinee": (5, 14), "apres midi": (12, 20), "soir": (18, 26), "soiree": (18, 26)}
+WEEKDAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+MONTHS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre",
+          "octobre", "novembre", "décembre"]
+NUMBERS = ["zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix"]
+KINDS = {"podcast": "podcast", "podcasts": "podcast", "music": "music", "musique": "music", "album": "music",
+         "albums": "music", "station": "station", "stations": "station", "radio": "station", "youtube": "youtube"}
+
+
+def _listening_day(dt):
+    return (dt - datetime.timedelta(hours=DAY_START)).date()
+
+
+def _parse_when(when, now):
+    """« avant-hier », « lundi matin », « 2026-12-28 soir »... -> ([days], part or None); None if unclear."""
+    w = norm(when)
+    m = re.search(r"\b(matin|matinee|apres midi|soir|soiree)\b", w)
+    part = m.group(1) if m else None
+    if m:
+        w = w[:m.start()] + " " + w[m.end():]
+    w = " ".join(x for x in w.split() if x not in ("le", "la", "l", "au", "dans", "en", "du", "de", "dernier", "passe"))
+    today = _listening_day(now)
+
+    def ago(n):
+        return [today - datetime.timedelta(days=n)], part
+
+    if w in ("aujourd hui", "ce jour") or (part and w in ("", "ce", "cet", "cette")):
+        return ago(0)
+    if w == "hier":
+        return ago(1)
+    if w == "avant hier":
+        return ago(2)
+    m = re.fullmatch(r"il y a (\w+) jours?", w)
+    if m:
+        words = [norm(n) for n in NUMBERS]
+        n = int(m.group(1)) if m.group(1).isdigit() else words.index(m.group(1)) if m.group(1) in words else None
+        return ago(n) if n is not None and n <= 3650 else None
+    if w in WEEKDAYS:
+        return ago((today.weekday() - WEEKDAYS.index(w)) % 7 or 7)
+    monday = today - datetime.timedelta(days=today.weekday())
+    if w == "cette semaine":
+        return [monday + datetime.timedelta(days=i) for i in range(today.weekday() + 1)], part
+    if w in ("semaine derniere", "semaine passee"):
+        return [monday + datetime.timedelta(days=i - 7) for i in range(7)], part
+    m = re.fullmatch(r"(\d{4}) (\d{1,2}) (\d{1,2})", w)
+    if m:
+        try:
+            return [datetime.date(*map(int, m.groups()))], part
+        except ValueError:
+            return None
+    return None
+
+
+def _in_period(at, days, part):
+    """Compares wall-clock times, so days with a clock change need no special case."""
+    dt = datetime.datetime.fromtimestamp(at)
+    day = _listening_day(dt)
+    if day not in days:
+        return False
+    if not part:
+        return True
+    hour = dt.hour + (24 if dt.date() > day else 0)
+    start, end = DAY_PARTS[part]
+    return start <= hour < end
+
+
+def _day_part(dt):
+    if dt.hour < DAY_START or dt.hour >= 20:
+        return "soir"
+    if dt.hour < 5:
+        return "nuit"
+    if dt.hour < 12:
+        return "matin"
+    if 14 <= dt.hour < 18:
+        return "après-midi"
+    return "vers midi" if dt.hour == 12 else f"vers {dt.hour} heures"  # overlap between two parts
+
+
+def _moment(at, now, with_day):
+    """Spoken moment: « le matin », « vers 13 heures »; with the day: « hier soir », « lundi vers midi »."""
+    dt = datetime.datetime.fromtimestamp(at)
+    part, day = _day_part(dt), _listening_day(dt)
+    if not with_day:
+        return {"nuit": "dans la nuit", "après-midi": "l'après-midi"}.get(
+            part, part if part.startswith("vers") else f"le {part}")
+    ago = (_listening_day(now) - day).days
+    if ago == 0 and part in ("matin", "après-midi", "soir"):
+        return {"après-midi": "cet après-midi"}.get(part, f"ce {part}")
+    if ago < 7:
+        name = {0: "aujourd'hui", 1: "hier", 2: "avant-hier"}.get(ago, WEEKDAYS[day.weekday()])
+        return f"{name} dans la nuit" if part == "nuit" else f"{name} {part}"
+    return f"le {'1er' if day.day == 1 else day.day} {MONTHS[day.month - 1]}"
+
+
+def _matches_show(h, query):
+    """Every significant word of the query is in the show name or the title, or the show name is close."""
+    hay = norm(f"{h.get('show') or ''} {h['name']}")
+    words = [w for w in norm(query).split() if len(w) > 2]
+    if words and all(w in hay for w in words):
+        return True
+    return bool(h.get("show")) and closest(query, [{"name": h["show"]}])[1] >= 0.7
+
+
+def _spoken_entry(h, moment):
+    out = f"« {h['name']} »"
+    if h.get("show"):
+        link = "de l'émission" if h["kind"] in ("podcast", "youtube") else "de"
+        out += f", {link} {h['show']}"
+    if norm(h["player"]) != norm(DEFAULT_PLAYER):
+        out += f", sur {h['player']}"
+    return f"{out}, {moment}"
+
+
 def r_recent(p):
-    limit = max(1, min(int(p.get("limit") or 10), 50))
-    player = (p.get("player") or "").strip()
-    hist = list(reversed(_load_json(HISTORY_FILE, [])))
+    limit = max(1, min(int(float(p.get("limit") or 10)), 50))
+    now = _now()
+    when, player, show = ((p.get(k) or "").strip() for k in ("when", "player", "show"))
+    kind = norm(p.get("kind"))
+    if kind and kind != "all" and kind not in KINDS:
+        return {"say": "Tu parles de podcasts, de musique ou de radio ?", "ask": True, "recent": []}
+    hist = [h for h in _history() if h["at"] >= now.timestamp() - HISTORY_DAYS * 86400]
+    days = part = None
+    if when:
+        parsed = _parse_when(when, now)
+        if not parsed:
+            return {"say": "Tu parles de quel jour ?", "ask": True, "recent": []}
+        days, part = parsed
+        hist = [h for h in hist if _in_period(h["at"], days, part)]
+    if kind in KINDS:
+        hist = [h for h in hist if h["kind"] == KINDS[kind]]
     if player:
         hist = [h for h in hist if norm(player) in norm(h.get("player"))]
-    hist = hist[:limit]
-    if not hist:
-        return {"say": "Rien dans l'historique récent.", "recent": []}
-    first = hist[0]
-    return {"say": f"Le dernier écouté : {first['name']} sur {first['player']}.",
-            "recent": [{"name": h["name"], "kind": h["kind"], "player": h["player"]} for h in hist]}
+    if show:
+        hist = [h for h in hist if _matches_show(h, show)]
+    latest = {}
+    for h in hist:  # oldest first: the latest play of an item replaces the earlier ones
+        key = (h["kind"], h.get("url") or norm(h["name"]))
+        latest.pop(key, None)
+        latest[key] = h
+    items = list(latest.values())[-limit:]
+    if not when:
+        items.reverse()  # "what did I listen to lately": newest first; a given period: in order
+    if not items:
+        speakable = when and not re.search(r"\d{4}|il y a", when.lower())
+        period = f" pour {when}" if speakable else " pour cette période" if when else ""
+        return {"say": f"Je n'ai rien noté{period}.", "recent": []}
+
+    spoken = [_spoken_entry(h, _moment(h["at"], now, with_day=not days or len(days) > 1)) for h in items[:3]]
+    n = len(items)
+    count = NUMBERS[n].capitalize() if n < len(NUMBERS) else str(n)
+    if n == 1:
+        say = spoken[0]
+    elif n <= 3:
+        say = f"{count} : {' ; '.join(spoken[:-1])} ; et {spoken[-1]}"
+    else:
+        say = f"{count}, dont : {' ; '.join(spoken)}"
+    say += "."
+    if any(h["kind"] != "station" for h in items):
+        say += " Tu veux le reprendre ?" if n == 1 else " Tu veux en reprendre un ?"
+    return {"say": say, "recent": [
+        {"id": h["id"], "name": h["name"], "show": h.get("show"), "kind": h["kind"], "player": h["player"],
+         "when": _moment(h["at"], now, with_day=True),
+         "time": datetime.datetime.fromtimestamp(h["at"]).strftime("%Y-%m-%d %H:%M")} for h in items]}
+
+
+def _find_played_episode(h):
+    """Address of an entry recorded before addresses were kept: exact title in the followed shows."""
+    for sh in all_podcasts() if h["kind"] == "podcast" else yt_shows():
+        try:
+            eps = parse_feed(sh["feed"])[1] if h["kind"] == "podcast" else yt_episodes(sh)
+        except UserError:
+            continue
+        for e in eps:
+            if norm(e["title"]) == norm(h["name"]):
+                return sh["name"], e["url"] if h["kind"] == "podcast" else yt_link(e["id"])
+    return None, None
+
+
+def _replay(history_id, player_name):
+    """Plays one exact history entry again. Never guesses and never searches YouTube."""
+    try:
+        wanted = int(float(history_id))
+    except (ValueError, OverflowError):
+        wanted = None
+    h = next((x for x in _history() if x["id"] == wanted), None)
+    if not h:
+        raise UserError("Je ne retrouve pas ce que tu écoutais.")
+    gone = UserError(f"Je ne retrouve plus « {h['name']} ».")
+    kind, url, show = h["kind"], h.get("url"), h.get("show")
+    if kind == "station":
+        st = {"name": h["name"], "url": url} if url else next(
+            (s for s in stations() if norm(s["name"]) == norm(h["name"])), None)
+        if not st:
+            raise gone
+        return _play_station(st, player_name)
+    if kind == "music":  # by name: LMS album IDs can change when the library is rescanned
+        a = next((a for a in albums() if norm(a["album"]) == norm(h["name"])
+                  and (not show or norm(a["artist"]) == norm(show))), None)
+        if not a:
+            raise gone
+        return _play_album(a, player_name)
+    if not url:
+        show, url = _find_played_episode(h)
+    if not url:
+        raise gone
+    if kind == "youtube":
+        pl = yt_play(video_id(url), h["name"], player_name)
+    else:
+        pl = get_player(player_name)
+        lms(["playlist", "play", relay(url), h["name"]], pl["id"])
+    _log_play(kind, h["name"], pl["name"], show=show, url=url)
+    return {"say": _say_playing(f"« {h['name']} »", pl["name"]), "playing": h["name"], "show": show,
+            "player": pl["name"], "source": kind}
 
 
 # ---------------------------------------------------------------- follow / unfollow
@@ -1055,6 +1290,10 @@ def yt_play(vid, title, player):
     return pl
 
 
+def yt_link(vid):
+    return f"https://www.youtube.com/watch?v={vid}"
+
+
 def video_id(s):
     m = re.search(r"(?:v=|youtu\.be/|/shorts/|/live/)([\w-]{11})", s or "")
     return m.group(1) if m else None
@@ -1076,7 +1315,7 @@ def _play_youtube_episode(sh, episode_sel, player_name):
         raise UserError(f"Épisode « {sel} » introuvable dans {sh['name']}.")
     pl = yt_play(ep["id"], ep["title"], player_name)
     _mark_heard("youtube", sh["name"], ep["id"])
-    _log_play("youtube", ep["title"], pl["name"])
+    _log_play("youtube", ep["title"], pl["name"], show=sh["name"], url=yt_link(ep["id"]))
     return {"say": _say_playing(ep["title"], pl["name"]), "playing": ep["title"], "show": sh["name"],
             "player": pl["name"], "source": "youtube"}
 
@@ -1089,7 +1328,7 @@ def _play_youtube_search(what, player_name):
                         f"YouTube, pour « {what} ».")
     title = e.get("title") or what
     pl = yt_play(e["id"], title, player_name)
-    _log_play("youtube", title, pl["name"])
+    _log_play("youtube", title, pl["name"], url=yt_link(e["id"]))
     return {"say": f"Je ne trouve pas « {what} » dans tes stations, ta musique ou tes abonnements ; "
                    f"je mets une vidéo trouvée sur YouTube : {title}.",
             "playing": title, "player": pl["name"], "source": "youtube-search"}
@@ -1169,6 +1408,8 @@ def xattr(v):
 
 # ---------------------------------------------------------------- play / find (top level)
 def r_play(p):
+    if p.get("history_id"):
+        return _replay(p["history_id"], p.get("player"))
     what = (p.get("what") or "").strip()
     if not what:
         raise UserError("Que faut-il jouer ?")
@@ -1181,7 +1422,7 @@ def r_play(p):
     vid = video_id(what)
     if vid:
         pl = yt_play(vid, "YouTube", player_name)
-        _log_play("youtube", "YouTube", pl["name"])
+        _log_play("youtube", "YouTube", pl["name"], url=yt_link(vid))
         return {"say": _say_playing("ça", pl["name"]), "playing": "YouTube", "player": pl["name"], "source": "youtube"}
 
     st = stations()
@@ -1281,7 +1522,7 @@ def _off_say(pl):
 
 
 def _last_kind(pl):
-    for h in reversed(_load_json(HISTORY_FILE, [])):
+    for h in reversed(_history()):
         if norm(h.get("player")) == norm(pl["name"]):
             return h.get("kind"), h.get("name")
     return None, None

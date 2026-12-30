@@ -2,6 +2,7 @@
 
 Run from the repo root:  python3 -m unittest discover -s tests -v
 """
+import datetime
 import io
 import json
 import os
@@ -341,6 +342,181 @@ class TestControl(Base):
         t.r_play({"what": "coupe le son"})
         self.assertEqual(self.lms.sent("mixer", "volume"), [["mixer", "volume", "20"]])
         self.assertEqual(self.lms.sent("mixer", "muting"), [["mixer", "muting", 1]])
+
+
+class TestHistory(Base):
+    NOW = datetime.datetime(2026, 12, 30, 15, 0)  # a Wednesday
+
+    def setUp(self):
+        super().setUp()
+        self._now = t._now
+        self.at(self.NOW)
+
+    def tearDown(self):
+        t._now = self._now
+        super().tearDown()
+
+    def at(self, dt):
+        t._now = lambda: dt
+
+    def log(self, day, hour, name, kind="podcast", show="Émission X", player="Radio", url=None, minute=0):
+        self.at(datetime.datetime(2026, 12, day, hour, minute))
+        t._log_play(kind, name, player, show=show, url=url or f"https://ex.org/{name}.mp3")
+        self.at(self.NOW)
+
+    def names(self, **p):
+        return [h["name"] for h in t.r_recent(p)["recent"]]
+
+    def test_podcasts_two_days_ago(self):
+        self.log(27, 9, "Trop tôt")
+        self.log(28, 8, "A")
+        self.log(28, 10, "Kind of Blue", kind="music", show="Miles Davis")
+        self.log(28, 21, "B", show="Émission Y")
+        self.log(29, 9, "Trop tard")
+        r = t.r_recent({"when": "avant-hier", "kind": "podcast"})
+        self.assertEqual([h["name"] for h in r["recent"]], ["A", "B"])
+        self.assertEqual(r["say"], "Deux : « A », de l'émission Émission X, le matin ; et « B », de l'émission "
+                                   "Émission Y, le soir. Tu veux en reprendre un ?")
+
+    def test_every_way_to_say_when(self):
+        d = lambda *days: [datetime.date(2026, 12, x) for x in days]  # noqa: E731
+        for when, days, part in [
+                ("aujourd'hui", d(30), None), ("ce matin", d(30), "matin"), ("cet après-midi", d(30), "apres midi"),
+                ("ce soir", d(30), "soir"), ("hier", d(29), None), ("Hier matin", d(29), "matin"),
+                ("avant-hier soir", d(28), "soir"), ("avant hier", d(28), None), ("hier dans la soirée", d(29), "soiree"),
+                ("il y a 3 jours", d(27), None), ("il y a trois jours", d(27), None), ("il y a un jour", d(29), None),
+                ("lundi", d(28), None), ("mercredi", d(23), None), ("jeudi dernier", d(24), None),
+                ("lundi matin", d(28), "matin"), ("cette semaine", d(28, 29, 30), None),
+                ("la semaine dernière", d(21, 22, 23, 24, 25, 26, 27), None),
+                ("2026-12-25", d(25), None), ("2026-12-25 au soir", d(25), "soir")]:
+            with self.subTest(when):
+                self.assertEqual(t._parse_when(when, self.NOW), (days, part))
+
+    def test_unclear_when_asks_instead_of_listing_everything(self):
+        self.log(29, 9, "A")
+        for when in ("à la saint-glinglin", "2026-02-31", "il y a longtemps"):
+            r = t.r_recent({"when": when})
+            self.assertTrue(r["ask"])
+            self.assertEqual(r["recent"], [])
+
+    def test_unknown_kind_asks(self):
+        self.assertTrue(t.r_recent({"kind": "film"})["ask"])
+
+    def test_parts_of_the_day_overlap(self):
+        self.log(29, 13, "Midi")
+        self.log(29, 19, "Apéro")
+        self.assertEqual(self.names(when="hier matin"), ["Midi"])
+        self.assertEqual(self.names(when="hier après-midi"), ["Midi", "Apéro"])
+        self.assertEqual(self.names(when="hier soir"), ["Apéro"])
+        say = t.r_recent({"when": "hier"})["say"]
+        self.assertIn("vers 13 heures", say)
+        self.assertIn("vers 19 heures", say)
+
+    def test_after_midnight_belongs_to_the_evening_before(self):
+        self.log(30, 1, "Tard", minute=30)
+        self.log(30, 2, "Nuit", minute=30)
+        self.assertEqual(self.names(when="hier soir"), ["Tard"])
+        self.assertEqual(self.names(when="hier"), ["Tard"])
+        self.assertEqual(self.names(when="aujourd'hui"), ["Nuit"])
+        self.at(datetime.datetime(2026, 12, 30, 1, 45))
+        self.assertEqual(self.names(when="ce soir"), ["Tard"])
+
+    def test_day_of_the_clock_change(self):
+        for hour in (4, 23):
+            self.at(datetime.datetime(2026, 10, 25, hour, 30))
+            t._log_play("podcast", f"h{hour}", "Radio", url=str(hour))
+        self.assertEqual(self.names(when="2026-10-25"), ["h4", "h23"])
+        self.assertEqual(self.names(when="2026-10-25 soir"), ["h23"])
+
+    def test_filters_by_show_and_player(self):
+        self.log(29, 9, "Les esclaves de la Porte dans l'Empire ottoman", show="Au Collège de France")
+        self.log(29, 10, "Autre", player="Salon")
+        self.assertEqual(self.names(show="l'Empire ottoman"), ["Les esclaves de la Porte dans l'Empire ottoman"])
+        self.assertEqual(self.names(show="college de france"), ["Les esclaves de la Porte dans l'Empire ottoman"])
+        self.assertEqual(self.names(player="salon"), ["Autre"])
+        self.assertIn("sur Salon", t.r_recent({"player": "salon"})["say"])
+
+    def test_same_item_listed_once_at_its_latest_play(self):
+        self.log(29, 8, "A")
+        self.log(29, 9, "B")
+        self.log(29, 21, "A")
+        r = t.r_recent({"when": "hier"})
+        self.assertEqual([(h["name"], h["when"]) for h in r["recent"]], [("B", "hier matin"), ("A", "hier soir")])
+
+    def test_no_period_gives_newest_first(self):
+        self.log(20, 9, "Vieux")
+        self.log(30, 9, "Neuf")
+        r = t.r_recent({})
+        self.assertEqual([h["name"] for h in r["recent"]], ["Neuf", "Vieux"])
+        self.assertIn("ce matin", r["say"])
+        self.assertIn("le 20 décembre", r["say"])
+
+    def test_more_than_three_are_summarised(self):
+        for i in range(5):
+            self.log(29, 8 + i, f"T{i}")
+        r = t.r_recent({"when": "hier"})
+        self.assertTrue(r["say"].startswith("Cinq, dont : "))
+        self.assertNotIn("T3", r["say"])
+        self.assertEqual(len(r["recent"]), 5)
+
+    def test_nothing_recorded(self):
+        self.assertEqual(t.r_recent({"when": "mardi"})["say"], "Je n'ai rien noté pour mardi.")
+        for when in ("il y a 3 jours", "2026-12-25"):
+            self.assertEqual(t.r_recent({"when": when})["say"], "Je n'ai rien noté pour cette période.")
+
+    def test_stations_are_not_offered_for_resuming(self):
+        self.log(29, 9, "FIP", kind="station", show=None)
+        self.assertEqual(t.r_recent({"when": "hier"})["say"], "« FIP », le matin.")
+
+    def test_old_entries_get_ids_and_old_plays_expire_without_reusing_ids(self):
+        old = {"kind": "podcast", "player": "Radio"}
+        t._save_json(t.HISTORY_FILE, [dict(old, name="Périmé", at=self.NOW.timestamp() - 100 * 86400),
+                                      dict(old, name="Ancien", at=self.NOW.timestamp() - 86400)])
+        r = t.r_recent({})
+        self.assertEqual([(h["name"], h["id"]) for h in r["recent"]], [("Ancien", 2)])
+        self.at(self.NOW + datetime.timedelta(days=200))
+        t._log_play("station", "FIP", "Radio")
+        self.assertEqual([(h["name"], h["id"]) for h in t._history()], [("FIP", 3)])
+
+    def test_replay_exact_podcast_episode(self):
+        t.r_play({"what": "pieds sur terre", "episode": "2"})
+        first = self.lms.played()[-1]
+        t.r_play({"what": "kind of blue"})
+        entry = t.r_recent({"kind": "podcast"})["recent"][0]
+        self.assertEqual(entry["show"], "Les pieds sur terre")
+        r = t.r_play({"history_id": str(entry["id"])})
+        self.assertEqual(self.lms.played()[-1], first)
+        self.assertEqual(r["say"], "Je mets « Ancien ».")
+        self.assertEqual(self.names(kind="podcast"), ["Ancien"])
+
+    def test_replay_station_album_and_youtube(self):
+        for what in ("france inter", "kind of blue", "enigmes et aventures",
+                     "https://www.youtube.com/watch?v=Z5XOwaZkuZ0"):
+            with self.subTest(what):
+                t.r_play({"what": what})
+                first = self.lms.played()[-1]
+                t.r_play({"history_id": f"{t._history()[-1]['id']}.0"})
+                self.assertEqual(self.lms.played()[-1], first)
+
+    def test_replay_old_entry_without_address(self):
+        at = self.NOW.timestamp() - 86400
+        t._save_json(t.HISTORY_FILE, [
+            {"kind": "podcast", "name": "Ancien", "player": "Radio", "at": at},
+            {"kind": "youtube", "name": "Mauvais contact", "player": "Radio", "at": at},
+            {"kind": "station", "name": "FIP", "player": "Radio", "at": at}])
+        self.assertEqual(t.r_play({"history_id": "1"})["show"], "Les pieds sur terre")
+        t.r_play({"history_id": "2"})
+        self.assertTrue(self.lms.played()[-1][2].endswith("id=lVL0dH9iqFs"))
+        self.assertEqual(t.r_play({"history_id": "3"})["playing"], "FIP")
+
+    def test_replay_never_guesses(self):
+        t._save_json(t.HISTORY_FILE, [
+            {"kind": k, "name": "Disparu", "player": "Radio", "at": self.NOW.timestamp()}
+            for k in ("podcast", "youtube", "music", "station")])
+        for i in ("1", "2", "3", "4", "99", "abc"):
+            with self.subTest(i), self.assertRaises(t.UserError):
+                t.r_play({"history_id": i})
+        self.assertEqual(self.lms.played(), [])
 
 
 class TestLmsForm(unittest.TestCase):

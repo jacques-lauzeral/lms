@@ -22,13 +22,21 @@ script:
       search phrase. If the answer says "ask" is true, read "say" back to the user as a question
       instead of assuming — do not call play again until they've answered. Not for volume,
       pause, stop, skipping or "what's playing" — use LMS - Control playback for those.
+      To play again something returned by LMS - What was played recently, pass its id as
+      history_id and leave what empty. Always pass either what or history_id.
     mode: parallel
     fields:
       what:
-        description: "What to play: a station, album, artist, podcast/YouTube show name, a YouTube link, or a search phrase."
-        required: true
+        description: "What to play: a station, album, artist, podcast/YouTube show name, a YouTube link, or a search phrase. Required unless history_id is given."
         selector:
           text:
+      history_id:
+        description: "id of an entry returned by LMS - What was played recently, to play that exact item again. Optional."
+        selector:
+          number:
+            min: 1
+            max: 1000000
+            mode: box
       episode:
         description: "For a podcast/YouTube show: episode number (1 = most recent) or title. Optional."
         selector:
@@ -40,7 +48,7 @@ script:
     sequence:
       - action: rest_command.lms_tools
         data:
-          path: "play?{{ {'what': what, 'episode': episode | default(''), 'player': player | default('')} | urlencode }}"
+          path: "play?{{ {'what': what | default(''), 'history_id': history_id | default(''), 'episode': episode | default(''), 'player': player | default('')} | urlencode }}"
         response_variable: r
       - &ret_vars
         variables:
@@ -178,9 +186,34 @@ script:
 
   lms_recent:
     alias: "LMS - What was played recently"
-    description: "What was played recently, where, and roughly when. Optionally filtered by player."
+    description: >-
+      The household's listening history: what was played, where and when. Use it for "what did I
+      listen to yesterday / two days ago / on Monday morning", and to resume or replay something
+      that is no longer playing ("resume the podcast from yesterday morning"). Read "say" to the
+      user. If they then pick one ("yes, that one", "the morning one", "the one about X"), call
+      LMS - Play anything with that entry's id as history_id; if several entries fit, ask one
+      short question first. If they asked straight away to resume something and there is only
+      one result, play it without asking. Never say an id aloud. Playback restarts from the
+      beginning. A plain "resume" ("reprends") after a pause is LMS - Control playback instead.
     mode: parallel
     fields:
+      when:
+        description: >-
+          The period, in the user's own French words — do not convert it to a date: "aujourd'hui",
+          "hier", "avant-hier", "il y a 3 jours", "lundi", "cette semaine", "la semaine dernière",
+          optionally with "matin", "après-midi" or "soir" ("hier soir", "ce matin"). For an
+          explicit calendar date only, use YYYY-MM-DD. Leave empty if no period was mentioned.
+        selector:
+          text:
+      kind:
+        description: "Only this type: podcast, music, station or youtube. Leave empty if the user didn't say."
+        selector:
+          select:
+            options: [podcast, music, station, youtube]
+      show:
+        description: "Only this show, artist or subject, if the user named one. Optional."
+        selector:
+          text:
       player:
         description: "Limit to one player: Radio, Salon, Cinéma or Salle à manger. Optional."
         selector:
@@ -194,7 +227,9 @@ script:
     sequence:
       - action: rest_command.lms_tools
         data:
-          path: "recent?{{ {'player': player | default(''), 'limit': limit | default(10)} | urlencode }}"
+          path: >-
+            recent?{{ {'when': when | default(''), 'kind': kind | default(''), 'show': show | default(''),
+            'player': player | default(''), 'limit': limit | default(10)} | urlencode }}
         response_variable: r
       - *ret_vars
       - *ret_stop
