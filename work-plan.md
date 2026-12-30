@@ -141,9 +141,9 @@ Add-on `homeassistant/custom_components/friendly_assist` (config: `packages/voic
       after 5.0 s, the backup answered in 2.0 s
 - [x] « Un instant » replaced an answer that had just begun (1 time out of 30, 2026-12-30 17:22): it is
       now cancelled at the answer's first word. Deployed 17:29
-- [ ] Resuming a podcast answers late: `lms_recent` took 8.6 s (it waits for playback, jumps, checks).
-      Now answers at once and jumps in the background. Built, but lms-tools NOT deployed yet: the 17:30 resume took 25.6 s with the old version.
-      Remaining: `scripts/deploy.sh lms-tools`
+- [x] Resuming a podcast answered late (8.6 to 25.6 s in `lms_recent`: it waited for playback, jumped,
+      checked). Now answers at once and jumps in the background. Deployed 2026-12-30 17:32; first
+      resume: 4.8 s in the tool, 7.4 s in all
 - [ ] « La Première » isn't among the stations, so `play` falls back to a YouTube search
 - [x] Natural reading of times (« 16 h 48 » heard as « 16 heures 48 »), degrees and « n° »
       (`spoken.py`, `voice.py`): in use since 2026-12-30 17:06; a
