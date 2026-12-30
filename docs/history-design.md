@@ -112,7 +112,7 @@ No new tool: `recent` and `play` are extended.
 ### `recent(when=None, kind=None, show=None, player=None, limit=10)`
 
 - `when` is passed as the user said it; **lms-tools computes the dates**, not the model. Supported:
-  « aujourd'hui », « hier », « avant-hier », « il y a N jours », a weekday (the last one past),
+  « aujourd'hui », « tout à l'heure » (= today), « hier », « avant-hier », « il y a N jours », a weekday (the last one past),
   « cette semaine », « la semaine dernière », or a `YYYY-MM-DD` date, each optionally with
   « matin », « après-midi » or « soir »; also « ce matin », « cet après-midi », « ce soir ».
 - Parts of the day: morning 5:00–14:00, afternoon 12:00–20:00, evening 18:00–2:00 the next day.

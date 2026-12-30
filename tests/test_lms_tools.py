@@ -381,7 +381,7 @@ class TestHistory(Base):
     def test_every_way_to_say_when(self):
         d = lambda *days: [datetime.date(2026, 12, x) for x in days]  # noqa: E731
         for when, days, part in [
-                ("aujourd'hui", d(30), None), ("ce matin", d(30), "matin"), ("cet après-midi", d(30), "apres midi"),
+                ("aujourd'hui", d(30), None), ("tout à l'heure", d(30), None), ("ce matin", d(30), "matin"), ("cet après-midi", d(30), "apres midi"),
                 ("ce soir", d(30), "soir"), ("hier", d(29), None), ("Hier matin", d(29), "matin"),
                 ("avant-hier soir", d(28), "soir"), ("avant hier", d(28), None), ("hier dans la soirée", d(29), "soiree"),
                 ("il y a 3 jours", d(27), None), ("il y a trois jours", d(27), None), ("il y a un jour", d(29), None),

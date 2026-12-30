@@ -908,7 +908,7 @@ def _parse_when(when, now):
     def ago(n):
         return [today - datetime.timedelta(days=n)], part
 
-    if w in ("aujourd hui", "ce jour") or (part and w in ("", "ce", "cet", "cette")):
+    if w in ("aujourd hui", "ce jour", "tout a heure") or (part and w in ("", "ce", "cet", "cette")):
         return ago(0)
     if w == "hier":
         return ago(1)
