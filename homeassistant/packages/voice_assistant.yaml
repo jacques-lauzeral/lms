@@ -13,7 +13,7 @@ friendly_assist:
     - stt.google_ai_stt
     - stt.reconnaissance_de_secours  # same principle; also skipped until it exists
     # Whisper (stt.faster_whisper) left out on purpose: poor accuracy, and it can turn a noise into a request.
-  speech_patience: 2  # seconds before the backup is asked as well; the first answer wins
+  speech_patience: 1  # seconds before the backup is asked as well; the first answer wins
   voice_engine: tts.piper  # reads the text once « 16 h 48 » has become « 16 heures 48 » (spoken.py)
   acknowledge:  # on the voice device, when nothing has been answered after this many seconds
     after: 3

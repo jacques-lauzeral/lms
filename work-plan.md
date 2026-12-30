@@ -132,7 +132,8 @@ Add-on `homeassistant/custom_components/friendly_assist` (config: `packages/voic
 - [ ] Speed, second round. Measured 2026-12-30 on 5 requests, from end of sentence to answer decided:
       3.4 to 4.8 s, and one at 10.8 s (both recognitions slow). « Un instant » came every time.
       Google 3.1 took 2.3–2.5 s or failed; the 3.5 backup about 1 s once asked, but 7.5 s in the
-      slow case. To consider: 3.5 first or `speech_patience: 1`; the device's end-of-speech setting
+      slow case. `speech_patience` set to 1 s, to be
+      deployed and measured. To consider: 3.5 first; the device's end-of-speech setting
       on "aggressive" (2.5 to 7.6 s between wake-up and end of sentence)
 - [x] Natural reading of times (« 16 h 48 » heard as « 16 heures 48 »), degrees and « n° »
       (`spoken.py`, `voice.py`); time voice-tested 2026-12-30
