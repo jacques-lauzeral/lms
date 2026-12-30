@@ -98,10 +98,10 @@ answered the work PC without a key; live times also answered from the Pi.
 | Address, under `https://api-management-opendata-production.azure-api.net/api` | `/datasets/stibmivb/rt/WaitingTimes?where=pointid="…"` | `/gtfs/feed/stibmivb/static` |
 | Content | the next departures (two per line and direction when checked) | about 4 weeks (21 Dec – 17 Jan when checked) |
 | Size | small once filtered by stop | 17 MB zip, `stop_times.txt` 102 MB unzipped |
-| Refresh | on demand, kept 30 s | once a night |
+| Refresh | on demand, kept 30 s | when the copy is older than today |
 
 - **Terms** (in force 1 January 2026): CC BY 4.0; without an account 100 requests a day, 10 a
-  minute. No account for now: one request per live question plus one download a night. If the limit
+  minute. No account for now: one request per live question plus one download a day. If the limit
   is reached (HTTP 429), answer from the timetable. A free account raises it to 12,000 a day; its
   key goes in the `bmc-partner-key` header.
 - **Attribution** required: « Source: STIB-MIVB – Open Data – [date] », in the README and the tool's
@@ -123,13 +123,18 @@ time of the nearest planned trip, hence « vers 16 h 08 ».
 
 ### On the Pi
 
-- At night, and at start-up if the file is missing or old: download the zip to disk, read
+- The Pi is switched off at night, so there is no fixed hour. At start-up, then every hour, lms-tools
+  checks its copy: missing or older than today → refresh in the background. Questions asked meanwhile
+  use the previous copy; if there is none yet: « Je n'ai pas encore les horaires, réessaie dans
+  quelques minutes. ».
+- Refresh: download the zip to disk, read
   `stop_times.txt` line by line without unzipping it, keep only the trips through the usual stop,
   and write `/var/lib/lms-tools/timetable.json`, replaced only when complete.
 - Measured on the work PC with a test script: about 11 s, 118 MB of memory at peak, 1.6 MB kept.
   The build runs in a **separate short-lived process**, so that memory goes back to the system. To
   be measured on the Pi (1.7 GB available when checked).
-- If a nightly download fails, the previous file is kept and used while it covers the date.
+- If a refresh fails (no network yet, site down), the previous copy is kept and used while it covers
+  the date; the next hourly check tries again.
 - STIB days run past midnight (`25:10` = 1:10 the next day): just after midnight, yesterday's
   service is searched too. Exceptions come from `calendar_dates.txt`.
 
@@ -152,7 +157,8 @@ Gemini does see stop names said by the user or present in the answers.
 - **Offline** (small made-up timetable, simulated live feed): both directions; destination on the
   way, terminus and unknown; `depart_after`, `arrive_by` and `in_minutes`, including exact
   boundaries; tomorrow and weekdays; after midnight; calendar exceptions; short trips; live failure
-  and 429; contradictory or malformed fields; missing settings; a failed download keeps the old file.
+  and 429; contradictory or malformed fields; missing settings; a copy from
+  yesterday triggers a refresh, today's doesn't; a failed download keeps the old copy.
 - **Phrasing**, against the real Gemini models (main and backup): a list of varied sentences with
   the expected fields, run by hand because it uses the free quota. Not part of the offline tests.
 - **Voice**: every row of the "Public transport" section.
