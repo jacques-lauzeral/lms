@@ -101,7 +101,20 @@ couldn't reach the Radio; "stop" sent to `play` started a YouTube search and pla
 | « Remets ça » (repeat the last thing played in this room) | replays it | ❌ — no per-room "last played" memory |
 | « La suivante » (next episode/track after what's playing) | plays the next one | ❌ — no notion of "next" relative to current context |
 | « Mets France Inter ici » from a future kitchen satellite with no explicit room named | plays on that room's player | ❌ — no room-to-player mapping yet; today there's one global default player (the Radio) and an explicit `lecteur` field |
-| « Qu'est-ce que j'écoutais hier soir ? » | Names the item and where | ❌ — no listening history at all |
+
+## Listening history
+
+Design: `docs/history-design.md` (proposal).
+
+| Utterance | Expected answer | Status |
+|---|---|---|
+| « Avant-hier, j'ai écouté quoi comme podcasts ? » | « Deux : *titre A*, de *l'émission X*, le matin, et *titre B*, de *l'émission Y*, le soir. Tu veux en reprendre un ? » | ❌ — dates are recorded but can't be queried |
+| then « Ah oui, celui du matin » | « Je mets *titre A*. » *(plays that exact episode)* | ❌ |
+| then « Ah oui, reprends celui-là » (several results) | « Celui du matin ou celui du soir ? » | ❌ |
+| « Reprends le podcast que j'écoutais hier matin » (other things played since) | « Je mets *titre*. » | ❌ |
+| « Qu'est-ce que j'écoutais hier soir ? » | Names the item, and where if not on the Radio | ❌ |
+| « J'ai écouté quoi mardi ? » (nothing recorded) | « Je n'ai rien noté pour mardi. » | ❌ |
+| Same questions, for something started with the Radio's own buttons or menus | Same answers | ❌ — only plays started by the assistant are recorded |
 
 ## Notes for phase 2 design
 

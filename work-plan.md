@@ -46,6 +46,7 @@ tools exist.
 
 - [ ] Last item played/mentioned per room
 - [ ] Listening history ("ce que j'écoutais hier", "pas encore écouté")
+      — design proposed in `docs/history-design.md`, awaiting approval
 - [ ] Per-room default player (currently: single global default, the Radio)
 - [ ] Per-show podcast feed-quality override: let the household flag "ça ne ressemble pas à un
       épisode de cette émission" (e.g. Radio France cross-promo items spliced into a feed, whose
