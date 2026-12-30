@@ -54,7 +54,8 @@ French and due for translation (see "Known conflicts with these guidelines" belo
   `/yt/menu.opml`, `/yt/show.opml` are reachable from the local network; everything else is
   Pi-only. State lives in `/var/lib/lms-tools/` (systemd DynamicUser).
 - **Home Assistant** (Docker, `/opt/homeassistant/`, host network, :8123) + Wyoming containers:
-  Speech-to-Phrase, Whisper (`base-int8`, fr), Piper (`fr_FR-siwis-medium`), openWakeWord.
+  Speech-to-Phrase, Whisper (`base-int8`, fr), Piper (`fr_FR-pierre-medium`, built by
+  `scripts/make-pierre-voice.py`), openWakeWord.
   Integrations: Squeezebox (192.168.0.241), Wyoming ×4, Google Generative AI (free tier, preferred
   assistant), Radio Browser, Google Cast.
   AI agent tools = scripts in `homeassistant/packages/lms_tools.yaml`, calling lms-tools via
