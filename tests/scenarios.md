@@ -125,7 +125,7 @@ Design: `docs/history-design.md`. Implemented and deployed; ❌ rows below only 
 | Main Gemini model overloaded, backup model available | the normal answer, from the backup | ❌ — backup (Gemini 3.5 Flash-Lite) created and working on its own, 2026-12-30; automatic switch not yet seen with a real overload |
 | Gemini fails after it has started something | what was done (« Je mets France Inter. »); never done a second time | ❌ — tested with fake AIs only |
 | Google speech recognition overloaded, backup available | understood by the backup, without repeating | ✅ — 2026-12-30 16:31, real 503: understood by the backup (Gemini 3.5 Flash-Lite) about 1 s after Google gave up |
-| No answer 3 seconds after the end of the sentence (voice device) | « Un instant. », then the answer | ❌ — to be tried on the device |
+| No answer 3 seconds after the end of the sentence (voice device) | « Un instant. », then the answer | ✅ — voice-tested 2026-12-30 |
 | No speech recognition understands | « Désolé, je n'ai pas compris. Réessaie dans un instant. » | ❌ — tested with fake engines only |
 
 ## Notes for phase 2 design

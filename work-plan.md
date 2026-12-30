@@ -122,3 +122,17 @@ Follow-up once phases 1–4 land.
   script ID that's about to be replaced).
 - Any action that modifies LMS, podrelay, or exposed Home Assistant config outside this approved
   plan still requires asking first, per CLAUDE.md.
+
+## 6. Voice assistant: robustness, speed, natural speech
+
+Add-on `homeassistant/custom_components/friendly_assist` (config: `packages/voice_assistant.yaml`).
+
+- [x] Plain sentence instead of Gemini's technical errors; backup model for speech and answers
+- [x] Tool's sentence spoken at once; backup recognition asked after 2 s; « Un instant. » after 3 s
+- [ ] Speed, second round. Measured 2026-12-30 on 5 requests, from end of sentence to answer decided:
+      3.4 to 4.8 s, and one at 10.8 s (both recognitions slow). « Un instant » came every time.
+      Google 3.1 took 2.3–2.5 s or failed; the 3.5 backup about 1 s once asked, but 7.5 s in the
+      slow case. To consider: 3.5 first or `speech_patience: 1`; the device's end-of-speech setting
+      on "aggressive" (2.5 to 7.6 s between wake-up and end of sentence)
+- [ ] Natural reading of times: « Il est 16 h 48 » must be heard as « 16 heures 48 »
+- [ ] Hear the apology on a simulated Gemini failure (postponed by the user)
