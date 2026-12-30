@@ -1,6 +1,7 @@
 # Public transport by voice — design
 
-Status: **proposal, awaiting review**. Nothing here is implemented.
+Status: **approved 2026-12-30**. Step 1 (timetable download) built and tried on the Pi, not yet
+deployed; the rest is not built.
 
 Spec: the "Public transport" section of `tests/scenarios.md`.
 
@@ -95,7 +96,7 @@ answered the work PC without a key; live times also answered from the Pi.
 
 | | Live waiting times | Timetable (GTFS) |
 |---|---|---|
-| Address, under `https://api-management-opendata-production.azure-api.net/api` | `/datasets/stibmivb/rt/WaitingTimes?where=pointid="…"` | `/gtfs/feed/stibmivb/static` |
+| Address, under `https://api-management-discovery-production.azure-api.net/api` | `/datasets/stibmivb/rt/WaitingTimes?where=pointid="…"` | `/gtfs/feed/stibmivb/static` |
 | Content | the next departures (two per line and direction when checked) | about 4 weeks (21 Dec – 17 Jan when checked) |
 | Size | small once filtered by stop | 17 MB zip, `stop_times.txt` 102 MB unzipped |
 | Refresh | on demand, kept 30 s | when the copy is older than today |
@@ -106,8 +107,8 @@ answered the work PC without a key; live times also answered from the Pi.
   key goes in the `bmc-partner-key` header.
 - **Attribution** required: « Source: STIB-MIVB – Open Data – [date] », in the README and the tool's
   JSON answer, not spoken.
-- The portal's own examples use `https://api.belgianmobility.io/api/…`: check at build time whether
-  it is the better base address.
+- This is the address the portal publishes for use without an account. With a key, the address is
+  `https://api.belgianmobility.io/api` instead (it refuses requests without one).
 
 ### Which source
 
@@ -130,9 +131,9 @@ time of the nearest planned trip, hence « vers 16 h 08 ».
 - Refresh: download the zip to disk, read
   `stop_times.txt` line by line without unzipping it, keep only the trips through the usual stop,
   and write `/var/lib/lms-tools/timetable.json`, replaced only when complete.
-- Measured on the work PC with a test script: about 11 s, 118 MB of memory at peak, 1.6 MB kept.
-  The build runs in a **separate short-lived process**, so that memory goes back to the system. To
-  be measured on the Pi (1.7 GB available when checked).
+- Measured on the Pi (2026-12-30): 9 s including the download, 67 MB of memory at peak, a 76 KB file.
+  The build (`lms-tools/timetable.py`) runs in a **separate short-lived process**, so that memory goes
+  back to the system.
 - If a refresh fails (no network yet, site down), the previous copy is kept and used while it covers
   the date; the next hourly check tries again.
 - STIB days run past midnight (`25:10` = 1:10 the next day): just after midnight, yesterday's
@@ -143,11 +144,11 @@ time of the nearest planned trip, hence « vers 16 h 08 ».
 `/var/lib/lms-tools/transport.json`, on the Pi only, never in the repo:
 
 ```json
-{"stop": "Flagey", "lines": ["81", "71"], "key": ""}
+{"stop": "Flagey", "lines": ["81", "71"]}
 ```
 
 `stop` covers every platform with that name. Platform numbers can carry a letter in the timetable
-(`3572F`); check at build time how the live feed writes them. `deploy.sh` doesn't touch this file.
+(`3572F`); the live feed only knows the number (`3572`). `deploy.sh` doesn't touch this file.
 Without it, the tool answers « Je ne connais pas encore ton arrêt. ».
 
 Gemini does see stop names said by the user or present in the answers.
@@ -170,7 +171,7 @@ Gemini does see stop names said by the user or present in the answers.
 3. HA script; deploy; user exposes `script.lms_transport` to Assist.
 4. Phrasing check on both models, then voice tests.
 
-## To approve
+## Approved 2026-12-30
 
 1. The tool's fields.
 2. Two departures when a destination is given, one per direction otherwise.

@@ -12,11 +12,12 @@ STAGE=/tmp/home-audio-deploy
 ssh "$PI" "rm -rf $STAGE && mkdir -p $STAGE"
 
 deploy_lms_tools() {
-  scp lms-tools/lms_tools.py lms-tools/lms-tools.service "$PI:$STAGE/"
+  scp lms-tools/lms_tools.py lms-tools/timetable.py lms-tools/lms-tools.service "$PI:$STAGE/"
   ssh -t "$PI" "set -e
     sudo cp /var/lib/squeezeboxserver/prefs/plugin/podcast.prefs ~/podcast.prefs.\$(date +%Y%m%d-%H%M%S).bak
     sudo install -d /opt/lms-tools
     sudo install -m 755 $STAGE/lms_tools.py /opt/lms-tools/lms_tools.py
+    sudo install -m 644 $STAGE/timetable.py /opt/lms-tools/timetable.py
     sudo install -m 644 $STAGE/lms-tools.service /etc/systemd/system/lms-tools.service
     sudo systemctl daemon-reload && sudo systemctl enable --now lms-tools && sudo systemctl restart lms-tools
     sleep 2 && curl -s http://127.0.0.1:8765/health; echo"

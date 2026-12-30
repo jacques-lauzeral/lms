@@ -34,6 +34,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import time
 import threading
 import unicodedata
@@ -78,6 +79,9 @@ RESUME_BACK_SEC = 15   # a podcast resumes a little before the saved position
 NEARLY_DONE_SEC = 120  # less than this left: finished, start again from the beginning
 SEEN_FILE = os.path.join(STATE_DIR, "seen.json")
 HEARD_FILE = os.path.join(STATE_DIR, "heard.json")
+TRANSPORT_SETTINGS = os.path.join(STATE_DIR, "transport.json")  # private: the household's stop and lines
+TIMETABLE_FILE = os.path.join(STATE_DIR, "timetable.json")
+TIMETABLE_CHECK_SEC = 3600
 LMS_PODCAST_PAGE = LMS_URL.rsplit("/", 1)[0] + "/settings/server/plugins/Podcast/settings/basic.html"
 
 _lock = threading.Lock()
@@ -1940,6 +1944,40 @@ def r_control(p):
     return {"say": "Je n'ai pas compris ce qu'il faut faire.", "ask": True}
 
 
+# ---------------------------------------------------------------- public transport
+def _timetable_outdated():
+    """The Pi is off at night: no fixed hour, a copy older than today is simply replaced."""
+    stop = _load_json(TRANSPORT_SETTINGS, {}).get("stop")
+    if not stop:
+        return False
+    table = _load_json(TIMETABLE_FILE, {})
+    return table.get("stop") != stop or table.get("built", "") < _now().date().isoformat()
+
+
+def _refresh_timetable():
+    """In its own process (timetable.py), to give the memory back. On failure the old copy stays."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "timetable.py")
+    try:
+        p = subprocess.run([sys.executable, script, TRANSPORT_SETTINGS, TIMETABLE_FILE],
+                           capture_output=True, text=True, timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"timetable: refresh failed: {e}", flush=True)
+        return False
+    lines = (p.stdout if p.returncode == 0 else p.stderr).strip().splitlines() or [""]
+    print(lines[-1] if p.returncode == 0 else f"timetable: refresh failed: {lines[-1]}", flush=True)
+    return p.returncode == 0
+
+
+def _keep_timetable_fresh():
+    while True:
+        try:
+            if _timetable_outdated():
+                _refresh_timetable()
+        except Exception as e:  # noqa: BLE001
+            print(f"timetable: check failed: {e!r}", flush=True)
+        time.sleep(TIMETABLE_CHECK_SEC)
+
+
 # ---------------------------------------------------------------- HTTP server
 ROUTES = {
     "/health": lambda p: {"lms": bool(lms(["serverstatus", 0, 0]).get("version"))},
@@ -2036,4 +2074,5 @@ if __name__ == "__main__":
     print(f"lms-tools on http://{LISTEN}:{PORT} -> {LMS_URL}", flush=True)
     threading.Thread(target=migrate_own_feeds, daemon=True).start()
     threading.Thread(target=Listener().run, daemon=True).start()
+    threading.Thread(target=_keep_timetable_fresh, daemon=True).start()
     ThreadingHTTPServer((LISTEN, PORT), Handler).serve_forever()
