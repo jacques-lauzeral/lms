@@ -1,7 +1,7 @@
 # Deployed to /opt/homeassistant/ha-config/packages/voice_assistant.yaml
-# Conversation agent and speech recognition in front of the AI services. The services are tried in this order; when one fails
+# Conversation agent, speech recognition and voice in front of the AI services. The services are tried in this order; when one fails
 # (overload, quota, no Internet) the next one answers, and if none can, a plain French sentence is
-# said. Used by choosing "Assistant maison" for both in Settings > Voice assistants > Google AI.
+# said. Used by choosing "Assistant maison" for all three in Settings > Voice assistants > Google AI.
 friendly_assist:
   name: "Assistant maison"
   agents:
@@ -14,6 +14,7 @@ friendly_assist:
     - stt.reconnaissance_de_secours  # same principle; also skipped until it exists
     # Whisper (stt.faster_whisper) left out on purpose: poor accuracy, and it can turn a noise into a request.
   speech_patience: 2  # seconds before the backup is asked as well; the first answer wins
+  voice_engine: tts.piper  # reads the text once « 16 h 48 » has become « 16 heures 48 » (spoken.py)
   acknowledge:  # on the voice device, when nothing has been answered after this many seconds
     after: 3
     message: "Un instant."

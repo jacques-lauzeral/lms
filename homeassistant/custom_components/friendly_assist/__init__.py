@@ -6,10 +6,11 @@ An action is never done twice: once a tool has been called, no other agent is tr
 own ready-made sentence ("say", from lms-tools) is spoken instead of the missing answer. That sentence
 is also spoken at once after a simple "play" or "control", without waiting for the AI to repeat it.
 
-Speech recognition works the same way (speech.py), on one recording of what was said.
+Speech recognition works the same way (speech.py), on one recording of what was said. The voice
+(voice.py) rewrites times and the like before the real one reads them.
 
-Configured in YAML (homeassistant/packages/voice_assistant.yaml); chosen as the conversation agent
-and the speech recognition in Settings > Voice assistants. Technical errors go to the Home Assistant log.
+Configured in YAML (homeassistant/packages/voice_assistant.yaml); chosen as the conversation agent,
+the speech recognition and the voice in Settings > Voice assistants. Technical errors go to the Home Assistant log.
 Agents that don't exist (yet) are skipped.
 """
 import asyncio
@@ -21,10 +22,12 @@ import voluptuous as vol
 from homeassistant.components import conversation
 from homeassistant.components.conversation.const import DATA_COMPONENT
 from homeassistant.components.stt.const import DATA_COMPONENT as STT_COMPONENT
+from homeassistant.components.tts.const import DATA_COMPONENT as TTS_COMPONENT
 from homeassistant.helpers import config_validation as cv, intent
 
 from .acknowledge import Acknowledger
 from .speech import NOT_UNDERSTOOD, FriendlySpeechToText
+from .voice import FriendlyVoice
 
 DOMAIN = "friendly_assist"
 _LOGGER = logging.getLogger(__name__)
@@ -43,6 +46,7 @@ CONFIG_SCHEMA = vol.Schema(
                 vol.Required("speech_engines"): vol.All(cv.ensure_list, [cv.entity_id], vol.Length(min=1)),
                 # Seconds after the end of the sentence before the next engine is asked as well.
                 vol.Optional("speech_patience", default=2): vol.Coerce(float),
+                vol.Required("voice_engine"): cv.entity_id,
                 vol.Optional("acknowledge"): vol.Schema(
                     {
                         vol.Required("after"): vol.Coerce(float),
@@ -77,6 +81,7 @@ async def async_setup(hass, config):
                 )
             ]
         )
+        await hass.data[TTS_COMPONENT].async_add_entities([FriendlyVoice(conf["name"], conf["voice_engine"])])
     return True
 
 

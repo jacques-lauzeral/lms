@@ -12,8 +12,9 @@ import tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import friendly_assist as fa
 from homeassistant import config_entries, core, loader
-from homeassistant.components import conversation, stt
+from homeassistant.components import conversation, stt, tts
 from homeassistant.components.stt.const import DATA_COMPONENT as STT_COMPONENT
+from homeassistant.components.tts.const import DATA_COMPONENT as TTS_COMPONENT
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import chat_session, entity_component, llm
 from homeassistant.components.conversation.const import DATA_COMPONENT
@@ -60,6 +61,31 @@ async def check_speech(hass):
     assert await listen("503", "503") == fa.NOT_UNDERSTOOD
     try: await listen(broken=True); raise AssertionError("should fail")
     except TimeoutError: assert two.heard is None  # as without the add-on
+class Mouth(tts.TextToSpeechEntity):
+    """Fake voice: the audio is the text it was given."""
+    _attr_name = "Pierre"; entity_id = "tts.pierre"; _attr_default_language = "fr_FR"
+    _attr_supported_languages = ["fr_FR"]; _attr_supported_options = ["voice"]
+    async def async_get_tts_audio(self, message, language, options):
+        assert options == {"voice": "v"}; return "wav", message.encode()
+    async def async_stream_tts_audio(self, request):
+        assert request.options == {"voice": "v"}
+        async def audio():
+            async for text in request.message_gen: yield text.encode()
+        return tts.TTSAudioResponse("wav", audio())
+async def check_voice(hass):
+    voice = hass.data[TTS_COMPONENT].get_entity("tts.friendly_assist")
+    assert voice.supported_languages == ["fr_FR"] and voice.supported_options == ["voice"]  # not loaded yet
+    try: await voice.async_get_tts_audio("a", "fr_FR", {}); raise AssertionError("should fail")
+    except HomeAssistantError: pass
+    await hass.data[TTS_COMPONENT].async_add_entities([Mouth()])
+    assert voice.default_language == "fr_FR" and voice.async_supports_streaming_input()
+    said = await voice.async_internal_get_tts_audio("Il est 16:48", "fr_FR", {"voice": "v"})
+    print("voice", said); assert said == ("wav", "Il est 16 heures 48".encode())
+    async def pieces():
+        for p in ("Il est 1", "6 ", "h 4", "8. Il fait 20 ", "°C."): yield p
+    answer = await voice.internal_async_stream_tts_audio(tts.TTSAudioRequest("fr_FR", {"voice": "v"}, pieces()))
+    said = [d.decode() async for d in answer.data_gen]
+    print("voice", said); assert said == ["Il est 16 heures 48. ", "Il fait 20 degrés."]
 async def check_acknowledge(hass):
     from homeassistant.helpers import device_registry as dr, entity_registry as er
     from friendly_assist.acknowledge import Acknowledger
@@ -125,7 +151,8 @@ async def main():
             return conversation.async_get_result_from_chat_log(ui, log)
     await hass.data[DATA_COMPONENT].async_add_entities([Fake()])
     hass.data[STT_COMPONENT] = entity_component.EntityComponent(logging.getLogger("s"), "stt", hass)
-    conf = fa.CONFIG_SCHEMA({"friendly_assist": {"name": "T", "agents": ["conversation.fake", "conversation.backup"], "error_message": MSG, "not_understood_message": UNCLEAR, "speech_patience": 0.2, "speech_engines": ["stt.un", "stt.absent", "stt.deux"]}})
+    hass.data[TTS_COMPONENT] = entity_component.EntityComponent(logging.getLogger("t"), "tts", hass)
+    conf = fa.CONFIG_SCHEMA({"friendly_assist": {"name": "T", "agents": ["conversation.fake", "conversation.backup"], "error_message": MSG, "not_understood_message": UNCLEAR, "speech_patience": 0.2, "voice_engine": "tts.pierre", "speech_engines": ["stt.un", "stt.absent", "stt.deux"]}})
     assert await fa.async_setup(hass, conf)
     cid = None
     async def say(text, agent="conversation.friendly_assist"):
@@ -172,6 +199,7 @@ async def main():
     assert await say("les deux bis") == MSG
     assert await say(fa.NOT_UNDERSTOOD) == UNCLEAR
     await check_speech(hass)
+    await check_voice(hass)
     await check_acknowledge(hass)
     print("direct features", hass.states.get("conversation.friendly_assist").attributes)
     print("ALL OK")
