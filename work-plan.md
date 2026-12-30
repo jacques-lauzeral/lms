@@ -136,8 +136,12 @@ Add-on `homeassistant/custom_components/friendly_assist` (config: `packages/voic
       requests): recognition typically 2.0 s instead of 2.6 s, the backup winning 5 times out of 9; both
       overloaded once. Now the worst waits are the AI's answer: 27.3 s once, 7.4 s with an Internet search. To consider: 3.5 first; the device's end-of-speech setting
       on "aggressive" (2.5 to 7.6 s between wake-up and end of sentence)
-- [ ] An AI that gives no sign of life for 5 s (`agent_patience`) is dropped for the backup, never once
-      it has spoken or started a tool; each tool's time is logged. Built; to deploy and measure
+- [x] An AI that gives no sign of life for 5 s (`agent_patience`) is dropped for the backup, never once
+      it has spoken or started a tool; each tool's time is logged. Proven 2026-12-30 17:20: Gemini dropped
+      after 5.0 s, the backup answered in 2.0 s
+- [ ] Resuming a podcast answers late: `lms_recent` took 8.6 s (it waits for playback, jumps, checks).
+      Idea: answer at once, jump in the background
+- [ ] « La Première » isn't among the stations, so `play` falls back to a YouTube search
 - [ ] Natural reading of times (« 16 h 48 » heard as « 16 heures 48 »), degrees and « n° »
       (`spoken.py`, `voice.py`): in use since 2026-12-30 17:06; to
       confirm by ear on a time given by Gemini
