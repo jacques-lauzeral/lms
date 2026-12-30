@@ -30,7 +30,7 @@ These bypass lms-tools entirely; listed for completeness since they're part of t
 | « Mets France Inter » | « Je mets France Inter. » *(plays on Radio)* | ✅ |
 | « Mets France Inter dans le salon » | « Je mets France Inter dans le salon. » | ✅ |
 | « Mets FIP » (name said slightly off, e.g. « fipe ») | plays the closest match | ✅ — fuzzy match tolerates accents/case/typos |
-| « Mets La Première » (also « la première », « La Première RTBF ») | « Je mets La Première. » *(RTBF, live)* | ⚠️ — 2026-12-30: two tries out of three were taken as « previous track » and « resume »; station now named in the tool descriptions, to re-test |
+| « Mets La Première » (also « la première », « La Première RTBF ») | « Je mets La Première. » *(RTBF, live)* | ✅ — voice-tested 2026-12-30, once the station was named in the tool descriptions |
 | « Mets une radio » (no name at all) | should ask which one | ❌ — current tool requires a station name; no "ask one clarifying question" fallback |
 
 ## Music
