@@ -118,6 +118,26 @@ Design: `docs/history-design.md`. Implemented and deployed; ❌ rows below only 
 | « J'ai écouté quoi mardi ? » (nothing recorded) | « Je n'ai rien noté pour mardi. » | ❌ |
 | Same questions, for something started with the Radio's own buttons or menus | Same answers | ✅ — 2026-12-30: podcast started from the Radio's menu, resumed by voice |
 
+## Public transport
+
+Design: `docs/transport-design.md` (proposal, nothing built). The repo is public: Flagey and tram 81
+stand in for the household's real stop and lines. Times are examples.
+
+| Utterance | Expected answer | Status |
+|---|---|---|
+| « C'est quand le prochain 81 ? » | « Le 81 passe dans 3 minutes vers Montgomery, et dans 5 minutes vers Barrière. » *(live, both directions)* | ❌ |
+| « Le prochain bus ? » (no line) | The soonest departures among the household's lines | ❌ |
+| « Je vais à Montgomery, c'est quand le prochain ? » | That direction only, next two departures | ❌ |
+| « Quel est le premier tram 81 après 16 h ? » | « Après 16 h, le premier 81 est à 16 h 03 vers Montgomery, et à 16 h 04 vers Barrière. » | ❌ |
+| « Pour être à Barrière à 16 h 10, quel 81 je dois prendre ? » | « Prends celui de 15 h 57, tu arrives vers 16 h 08. » | ❌ |
+| « Faut que je sois à Barrière pour quatre heures dix, je prends quel 81 ? » (same request, said differently) | Same answer | ❌ |
+| « Un 81 dans une petite demi-heure ? » | Departures from 30 minutes on | ❌ |
+| « Demain vers cinq heures et demie, il y a un 81 ? » | « Demain après 17 h 30, … » *(the day and time are repeated)* | ❌ |
+| « Samedi matin, le premier 81 ? » | « Samedi, le premier 81 est à … » | ❌ |
+| « Le prochain 81 ? » late at night, none left | « Il n'y a plus de 81 ce soir. Le premier demain est à … » | ❌ |
+| « Quel 81 pour aller à [stop the line doesn't serve] ? » | « Le 81 ne va pas à … directement. » | ❌ |
+| Live times unavailable | « D'après l'horaire prévu, … » | ❌ |
+
 ## When the AI service is unavailable
 
 | Situation | Expected answer | Status |
