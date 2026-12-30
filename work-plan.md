@@ -135,6 +135,7 @@ Add-on `homeassistant/custom_components/friendly_assist` (config: `packages/voic
       slow case. `speech_patience` set to 1 s, to be
       deployed and measured. To consider: 3.5 first; the device's end-of-speech setting
       on "aggressive" (2.5 to 7.6 s between wake-up and end of sentence)
-- [x] Natural reading of times (« 16 h 48 » heard as « 16 heures 48 »), degrees and « n° »
-      (`spoken.py`, `voice.py`); time voice-tested 2026-12-30
+- [ ] Natural reading of times (« 16 h 48 » heard as « 16 heures 48 »), degrees and « n° »
+      (`spoken.py`, `voice.py`): installed 2026-12-30, but Home Assistant not restarted since and the
+      voice not yet selected, so not in use nor voice-tested
 - [ ] Hear the apology on a simulated Gemini failure (postponed by the user)
