@@ -129,7 +129,7 @@ Add-on `homeassistant/custom_components/friendly_assist` (config: `packages/voic
 
 - [x] Plain sentence instead of Gemini's technical errors; backup model for speech and answers
 - [x] Tool's sentence spoken at once; backup recognition asked after 2 s; « Un instant. » after 3 s
-- [ ] Speed, second round. Measured 2026-12-30 on 5 requests, from end of sentence to answer decided:
+- [x] Speed, second round (closed by the user 2026-12-30). Measured 2026-12-30 on 5 requests, from end of sentence to answer decided:
       3.4 to 4.8 s, and one at 10.8 s (both recognitions slow). « Un instant » came every time.
       Google 3.1 took 2.3–2.5 s or failed; the 3.5 backup about 1 s once asked, but 7.5 s in the
       slow case. With `speech_patience: 1` (17:06-17:10, 10
@@ -139,12 +139,13 @@ Add-on `homeassistant/custom_components/friendly_assist` (config: `packages/voic
 - [x] An AI that gives no sign of life for 5 s (`agent_patience`) is dropped for the backup, never once
       it has spoken or started a tool; each tool's time is logged. Proven 2026-12-30 17:20: Gemini dropped
       after 5.0 s, the backup answered in 2.0 s
-- [ ] « Un instant » replaced an answer that had just begun (1 time out of 30, 2026-12-30 17:22): it is
-      now cancelled at the answer's first word. Built; to deploy
+- [x] « Un instant » replaced an answer that had just begun (1 time out of 30, 2026-12-30 17:22): it is
+      now cancelled at the answer's first word. Deployed 17:29
 - [ ] Resuming a podcast answers late: `lms_recent` took 8.6 s (it waits for playback, jumps, checks).
-      Now answers at once and jumps in the background. Built; to deploy (lms-tools) and measure
+      Now answers at once and jumps in the background. Built, but lms-tools NOT deployed yet: the 17:30 resume took 25.6 s with the old version.
+      Remaining: `scripts/deploy.sh lms-tools`
 - [ ] « La Première » isn't among the stations, so `play` falls back to a YouTube search
-- [ ] Natural reading of times (« 16 h 48 » heard as « 16 heures 48 »), degrees and « n° »
-      (`spoken.py`, `voice.py`): in use since 2026-12-30 17:06; to
-      confirm by ear on a time given by Gemini
+- [x] Natural reading of times (« 16 h 48 » heard as « 16 heures 48 »), degrees and « n° »
+      (`spoken.py`, `voice.py`): in use since 2026-12-30 17:06; a
+      temperature given by Gemini confirmed by ear
 - [ ] Hear the apology on a simulated Gemini failure (postponed by the user)
