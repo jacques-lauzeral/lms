@@ -148,7 +148,10 @@ Several → « … Lequel veux-tu ? ». No period or show given → the last ite
   room. If the episode was played several times, the latest position counts.
 - lms-tools must **wait until the episode is really playing** before jumping (LMS `status`: playing,
   time above 0, `can_seek`, duration known), and check that the jump took effect. If it didn't, the
-  episode plays from the beginning and the answer must not claim otherwise.
+  episode plays from the beginning.
+- Since 2026-12-30 this happens **in the background, after the answer** (waiting took about 8 s). So a
+  failed jump has already been announced as « Je reprends… »: accepted by the user; it is logged
+  (`journalctl -u lms-tools`, « resume: »). Another episode started meanwhile cancels the jump.
 
 Tested on the Radio, 2026-12-30, with LMS `time <seconds>`: works with a direct feed and through
 podrelay. A jump sent right after `playlist play` is silently ignored; the episode was ready after

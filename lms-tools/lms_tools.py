@@ -689,6 +689,7 @@ def _play_podcast_episode(pod, episode_sel, player_name):
     if not ep:
         raise UserError(f"Épisode « {sel} » introuvable pour {pod['name']}.")
     pl = get_player(player_name)
+    _jumps.pop(pl["id"], None)
     lms(["playlist", "play", relay(ep["url"]), ep["title"]], pl["id"])
     _mark_heard("podcast", pod["name"], ep["id"])
     _log_play("podcast", ep["title"], pl["name"], show=pod["name"], url=ep["url"])
@@ -1105,14 +1106,15 @@ def _replay(history_id, player_name):
         pl = yt_play(video_id(url), h["name"], player_name)
     else:
         pl = get_player(player_name)
+        _jumps.pop(pl["id"], None)
         lms(["playlist", "play", relay(url), h["name"]], pl["id"])
     _log_play(kind, h["name"], pl["name"], show=show, url=url)
     say = _say_playing(f"« {h['name']} »", pl["name"])
-    resumed = bool(position) and _jump_when_playing(pl, _media_key(url), position)
-    if resumed:
+    if position:  # said at once: the jump itself has to wait for playback, about 8 s
+        _jump_later(pl, _media_key(url), position)
         say = say[:-1].replace("Je mets", "Je reprends", 1) + ", là où tu en étais."
     return {"say": say, "playing": h["name"], "show": show, "player": pl["name"], "source": kind,
-            "resumed": resumed}
+            "resumed": bool(position)}
 
 
 def _saved_position(url):
@@ -1127,13 +1129,37 @@ def _saved_position(url):
     return None
 
 
-def _jump_when_playing(pl, key, target):
+_jumps = {}  # player ID -> the jump it is waiting for; starting another episode cancels it
+
+
+def _jump_later(pl, key, target):
+    """In the background, so that the answer doesn't wait."""
+    token = _jumps[pl["id"]] = object()
+
+    def jump():
+        try:
+            done = _jump_when_playing(pl, key, target, lambda: _jumps.get(pl["id"]) is token)
+            if not done:
+                print(f"resume: {pl['name']} didn't jump to {target} s", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"resume: jump failed on {pl['name']}: {e!r}", flush=True)
+
+    _in_background(jump)
+
+
+def _in_background(work):  # replaced in tests
+    threading.Thread(target=work, daemon=True).start()
+
+
+def _jump_when_playing(pl, key, target, wanted):
     """LMS silently ignores a jump sent before the episode is really playing, and for a moment shows
     the new episode with the previous item's time. So: wait, jump, check, and retry if ignored."""
     waited = 0.0
-    while waited < 15:
+    while waited < 30:
         _sleep(0.3)
         waited += 0.3
+        if not wanted():
+            return False
         st = _item_status(pl["id"])
         if _item_key(st) != key or st.get("mode") != "play" or not st.get("can_seek") or not st.get("duration") \
                 or not 0 < float(st.get("time") or 0) < waited + 2:

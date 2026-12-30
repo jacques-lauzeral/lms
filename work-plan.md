@@ -142,7 +142,7 @@ Add-on `homeassistant/custom_components/friendly_assist` (config: `packages/voic
 - [ ] « Un instant » replaced an answer that had just begun (1 time out of 30, 2026-12-30 17:22): it is
       now cancelled at the answer's first word. Built; to deploy
 - [ ] Resuming a podcast answers late: `lms_recent` took 8.6 s (it waits for playback, jumps, checks).
-      Idea: answer at once, jump in the background
+      Now answers at once and jumps in the background. Built; to deploy (lms-tools) and measure
 - [ ] « La Première » isn't among the stations, so `play` falls back to a YouTube search
 - [ ] Natural reading of times (« 16 h 48 » heard as « 16 heures 48 »), degrees and « n° »
       (`spoken.py`, `voice.py`): in use since 2026-12-30 17:06; to

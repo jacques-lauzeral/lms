@@ -2,6 +2,7 @@
 
 Run from the repo root:  python3 -m unittest discover -s tests -v
 """
+import contextlib
 import datetime
 import io
 import json
@@ -526,15 +527,18 @@ class TestListener(Base):
 
     def setUp(self):
         super().setUp()
-        self._hooks = (t._now, t._sleep, t._find_show_later)
+        self._hooks = (t._now, t._sleep, t._find_show_later, t._in_background)
         self.now = datetime.datetime(2026, 12, 30, 9, 0)
         t._now = lambda: self.now
         t._find_show_later = t._find_show  # at once instead of in the background
+        self.background = []  # jumps to come: run by jump()
+        t._in_background = self.background.append
         self.lms.status = {"player_name": "Radio", "player_connected": 1, "power": 1, "mode": "stop", "time": 0}
         self.listener = t.Listener()
 
     def tearDown(self):
-        t._now, t._sleep, t._find_show_later = self._hooks
+        t._now, t._sleep, t._find_show_later, t._in_background = self._hooks
+        t._jumps.clear()
         super().tearDown()
 
     def item(self, url, title="x", time=0.1, duration=3600, remote=1, **more):
@@ -728,10 +732,20 @@ class TestListener(Base):
                 self.item(self.PODCAST, time=state["t"] - 2 + 0.1)
         t.lms, t._sleep = lms, sleep
 
+    def jump(self):
+        """What happens in the background after the answer; returns what is logged."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            while self.background:
+                self.background.pop(0)()
+        return out.getvalue()
+
     def test_resume_a_little_before_the_saved_position(self):
         i = self.listened_to(1200)
         self.simulate_start()
         r = t.r_play({"history_id": i})
+        self.assertEqual(self.jumps, [])  # answered without waiting
+        self.assertEqual(self.jump(), "")
         self.assertEqual(self.jumps, [1185])
         self.assertEqual(r["say"], "Je reprends « Ancien », là où tu en étais.")
 
@@ -739,15 +753,40 @@ class TestListener(Base):
         i = self.listened_to(1200)
         self.simulate_start(ignored_jumps=1)
         self.assertTrue(t.r_play({"history_id": i})["resumed"])
+        self.assertEqual(self.jump(), "")
         self.assertEqual(self.jumps, [1185, 1185])
 
-    def test_failed_jump_is_not_claimed(self):
+    def test_failed_jump_is_logged(self):
         i = self.listened_to(1200)
         for kw in ({"ignored_jumps": 99}, {"starts": False}):
             self.simulate_start(**kw)
-            r = t.r_play({"history_id": i})
-            self.assertFalse(r["resumed"])
-            self.assertEqual(r["say"], "Je mets « Ancien ».")
+            t.r_play({"history_id": i})
+            self.assertIn("didn't jump to 1185 s", self.jump())
+
+    def test_error_during_the_jump_is_logged(self):
+        i = self.listened_to(1200)
+        t.r_play({"history_id": i})
+
+        def broken(*a):
+            raise t.UserError("LMS ne répond pas.")
+        t.lms, t._sleep = broken, lambda sec: None
+        self.assertIn("jump failed on", self.jump())
+
+    def test_no_jump_once_something_else_is_playing(self):
+        i = self.listened_to(1200)
+        self.simulate_start()
+        t.r_play({"history_id": i})
+        t._sleep = lambda sec: self.item("http://fip", time=5)
+        self.jump()
+        self.assertEqual(self.jumps, [])
+
+    def test_only_the_last_resume_jumps(self):
+        i = self.listened_to(1200)
+        self.simulate_start()
+        t.r_play({"history_id": i})
+        t.r_play({"history_id": i})
+        self.jump()
+        self.assertEqual(self.jumps, [1185])
 
     def test_no_jump_when_finished_or_barely_started_or_unknown(self):
         for args in ((3550,), (10,), (None,), (900, 3600, 30)):
@@ -755,8 +794,10 @@ class TestListener(Base):
                 os.remove(t.HISTORY_FILE) if os.path.exists(t.HISTORY_FILE) else None
                 i = self.listened_to(*args)
                 self.simulate_start()
-                self.assertFalse(t.r_play({"history_id": i})["resumed"])
-                self.assertEqual(self.jumps, [])
+                r = t.r_play({"history_id": i})
+                self.assertFalse(r["resumed"])
+                self.assertEqual(r["say"], "Je mets « Ancien ».")
+                self.assertEqual(self.background, [])
 
     def test_resume_in_one_call(self):
         self.listened_to(1200)
@@ -767,6 +808,7 @@ class TestListener(Base):
         # "limit" and "player" as the model may fill them; the episode was played in the Salon
         r = t.r_recent({"when": "avant-hier", "kind": "podcast", "resume": "true", "limit": "10", "player": "Radio"})
         self.assertEqual(r["say"], "Je reprends « Ancien », là où tu en étais.")
+        self.jump()
         self.assertEqual(self.jumps, [1185])
 
     def test_resume_without_period_takes_the_last_one_but_never_a_station(self):
@@ -795,6 +837,7 @@ class TestListener(Base):
         self.listened_to(5, listened=5)  # false start
         self.simulate_start()
         t.r_play({"history_id": i})
+        self.jump()
         self.assertEqual(self.jumps, [1485])
 
 
