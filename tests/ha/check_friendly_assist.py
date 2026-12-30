@@ -14,7 +14,7 @@ import friendly_assist as fa
 from homeassistant import core, loader
 from homeassistant.components import conversation
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import chat_session, entity_component
+from homeassistant.helpers import chat_session, entity_component, llm
 from homeassistant.components.conversation.const import DATA_COMPONENT
 MSG = "Désolé, test."
 async def main():
@@ -29,10 +29,27 @@ async def main():
         async def _async_handle_message(self, ui, log):
             if ui.text == "503": raise HomeAssistantError("Sorry, I had a problem getting a response from Google Generative AI.: high demand")
             if ui.text == "bug": raise RuntimeError("boom")
+            if ui.text.startswith("action"):
+                call = llm.ToolInput(tool_name="lms_play", tool_args={}, id="t1")
+                log.content.append(conversation.AssistantContent(agent_id=self.entity_id, tool_calls=[call]))
+                if ui.text != "action sans reponse":
+                    data = {"success": True, "result": {"resultat": {"ok": True, "say": "Je mets FIP."}}}
+                    log.content.append(conversation.ToolResultContent(agent_id=self.entity_id, tool_call_id="t1", tool_name="lms_play", result=llm.ToolResult(data=data)))
+                raise HomeAssistantError("503 after the action")
             log.async_add_assistant_content_without_tools(conversation.AssistantContent(agent_id=self.entity_id, content=f"vu {len(log.content)} : {ui.text} ?"))
             return conversation.async_get_result_from_chat_log(ui, log)
+    class Backup(conversation.ConversationEntity):
+        _attr_name = "Backup"; entity_id = "conversation.backup"; supported_languages = "*"
+        asked = []
+        async def _async_handle_message(self, ui, log):
+            self.asked.append(ui.text)
+            if ui.text.endswith("bis"): raise HomeAssistantError("429 quota")
+            assert not any("high demand" in (c.content or "") for c in log.content if c.role in ("user", "assistant"))
+            assert [c.role for c in log.content[-1:]] == ["user"]
+            log.async_add_assistant_content_without_tools(conversation.AssistantContent(agent_id=self.entity_id, content=f"secours : {ui.text}"))
+            return conversation.async_get_result_from_chat_log(ui, log)
     await hass.data[DATA_COMPONENT].async_add_entities([Fake()])
-    conf = fa.CONFIG_SCHEMA({"friendly_assist": {"name": "T", "agent": "conversation.fake", "error_message": MSG}})
+    conf = fa.CONFIG_SCHEMA({"friendly_assist": {"name": "T", "agents": ["conversation.fake", "conversation.backup"], "error_message": MSG}})
     assert await fa.async_setup(hass, conf)
     cid = None
     async def say(text, agent="conversation.friendly_assist"):
@@ -41,6 +58,7 @@ async def main():
         cid = r.conversation_id
         print(f"{text!r:12} -> {r.response.speech['plain']['speech']!r} type={r.response.response_type} continue={r.continue_conversation} id={cid[-4:]}")
         return r.response.speech["plain"]["speech"]
+    # 1. The backup doesn't exist yet: skipped
     a = await say("bonjour"); assert "bonjour" in a
     assert await say("503") == MSG
     assert await say("bug") == MSG
@@ -53,8 +71,21 @@ async def main():
             assert await say("503") == MSG
             print("log roles", [c.role for c in log.content])
     assert "apres" in await say("apres")
+    assert await say("action") == "Je mets FIP."  # what the tool did, not an apology
+    assert await say("action sans reponse") == MSG
+    # 2. With a backup, in a new conversation
+    await hass.data[DATA_COMPONENT].async_add_entities([Backup()]); cid = None
+    assert "bonjour" in await say("bonjour"); assert Backup.asked == []
+    assert await say("503") == "secours : 503"
+    assert await say("bug") == "secours : bug"
+    assert "encore" in await say("encore")
+    Backup.asked.clear()
+    assert await say("action") == "Je mets FIP."
+    assert await say("action sans reponse") == MSG
+    assert Backup.asked == []  # an action is never done twice
     hass.states.async_remove("conversation.fake"); await hass.data[DATA_COMPONENT].async_remove_entity("conversation.fake")
-    assert await say("absent") == MSG
+    assert await say("absent") == "secours : absent"
+    assert await say("les deux bis") == MSG
     print("direct features", hass.states.get("conversation.friendly_assist").attributes)
     print("ALL OK")
     await hass.async_stop(force=True)

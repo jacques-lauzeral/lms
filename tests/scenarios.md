@@ -122,6 +122,8 @@ Design: `docs/history-design.md`. Implemented and deployed; ❌ rows below only 
 | Situation | Expected answer | Status |
 |---|---|---|
 | Any request while Gemini answers 503, quota exceeded or no Internet | « Désolé, je n'arrive pas à répondre pour le moment. Réessaie dans quelques minutes. » — never the technical error | ❌ — `friendly_assist` add-on, tested outside the voice pipeline |
+| Main Gemini model overloaded, backup model available | the normal answer, from the backup | ❌ — add-on ready, backup model to be created in Home Assistant |
+| Gemini fails after it has started something | what was done (« Je mets France Inter. »); never done a second time | ❌ — tested with fake AIs only |
 | Google speech recognition fails | a plain sentence | ❌ — Home Assistant stops before the add-on |
 
 ## Notes for phase 2 design

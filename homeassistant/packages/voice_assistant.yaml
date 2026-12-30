@@ -1,8 +1,12 @@
 # Deployed to /opt/homeassistant/ha-config/packages/voice_assistant.yaml
-# Conversation agent in front of Gemini: a plain French sentence when it fails (overload, quota, no
-# Internet) instead of its technical error in English. To use it, choose this agent in
-# Settings > Voice assistants > Google AI > Conversation agent.
+# Conversation agent in front of the AI services. They are tried in this order; when one fails
+# (overload, quota, no Internet) the next one answers, and if none can, a plain French sentence is
+# said. Used by choosing "Assistant maison" in Settings > Voice assistants > Google AI.
 friendly_assist:
   name: "Assistant maison"
-  agent: conversation.google_ai_conversation
+  agents:
+    - conversation.google_ai_conversation
+    # Backup, added in Settings > Devices & services > Google Generative AI with another model.
+    # Skipped until it exists.
+    - conversation.assistant_de_secours
   error_message: "Désolé, je n'arrive pas à répondre pour le moment. Réessaie dans quelques minutes."
