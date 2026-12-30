@@ -2,7 +2,9 @@
 import asyncio
 import logging
 
+from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_state_change_event
 
 _LOGGER = logging.getLogger(__name__)
 WAITING = ("listening", "processing")  # states of a voice device that hasn't started answering
@@ -22,17 +24,37 @@ class Acknowledger:
 
     def speech_ended(self, hass):
         """Start waiting. Nothing to do for the phone: only voice devices are ever « listening »."""
-        if self._task:
-            self._task.cancel()
-            self._task = None
+        self.answer_begins()
         listening = [s.entity_id for s in hass.states.async_all("assist_satellite") if s.state == "listening"]
         if len(listening) == 1:
             self._task = hass.async_create_background_task(
                 self._speak_if_slow(hass, listening[0]), "friendly_assist acknowledgement"
             )
 
+    def answer_begins(self):
+        """Too late for « un instant »: sent now, it would replace the answer on the device.
+
+        The device's state isn't enough: it stays « processing » while a long answer starts being spoken.
+        """
+        if self._task:
+            self._task.cancel()
+            self._task = None
+
     async def _speak_if_slow(self, hass, satellite):
-        await asyncio.sleep(self._after)
+        def changed(event):  # for Home Assistant's own answers, which don't go through our agent
+            new = event.data["new_state"]
+            if not new or new.state not in WAITING:
+                task.cancel()
+
+        task = asyncio.current_task()
+        stop = async_track_state_change_event(hass, satellite, callback(changed))
+        try:
+            await asyncio.sleep(self._after)
+            await self._speak(hass, satellite)
+        finally:
+            stop()
+
+    async def _speak(self, hass, satellite):
         state = hass.states.get(satellite)
         if not state or state.state not in WAITING:
             return

@@ -71,6 +71,7 @@ CONFIG_SCHEMA = vol.Schema(
 async def async_setup(hass, config):
     """Add the agent described in the YAML configuration."""
     if conf := config.get(DOMAIN):
+        acknowledger = Acknowledger(conf["acknowledge"]) if "acknowledge" in conf else None
         await hass.data[DATA_COMPONENT].async_add_entities(
             [
                 FriendlyAgent(
@@ -79,6 +80,7 @@ async def async_setup(hass, config):
                     conf["agent_patience"],
                     conf["error_message"],
                     conf["not_understood_message"],
+                    acknowledger,
                 )
             ]
         )
@@ -88,7 +90,7 @@ async def async_setup(hass, config):
                     conf["name"],
                     conf["speech_engines"],
                     conf["speech_patience"],
-                    Acknowledger(conf["acknowledge"]) if "acknowledge" in conf else None,
+                    acknowledger,
                 )
             ]
         )
@@ -103,7 +105,7 @@ class FriendlyAgent(conversation.ConversationEntity):
     # As for the real agents: tells the voice pipeline that this agent can control the house.
     _attr_supported_features = conversation.ConversationEntityFeature.CONTROL
 
-    def __init__(self, name, agents, patience, error_message, not_understood_message):
+    def __init__(self, name, agents, patience, error_message, not_understood_message, acknowledger):
         self._attr_name = name
         self._attr_unique_id = DOMAIN
         self.entity_id = f"conversation.{DOMAIN}"
@@ -111,6 +113,7 @@ class FriendlyAgent(conversation.ConversationEntity):
         self._patience = patience
         self._error_message = error_message
         self._not_understood_message = not_understood_message
+        self._acknowledger = acknowledger
 
     @property
     def supported_languages(self):
@@ -123,6 +126,16 @@ class FriendlyAgent(conversation.ConversationEntity):
                 await conversation.async_prepare_agent(self.hass, agent, language)
 
     async def _async_handle_message(self, user_input, chat_log):
+        try:
+            return await self._first_answer(user_input, chat_log)
+        finally:
+            self._answer_begins()
+
+    def _answer_begins(self):
+        if self._acknowledger:
+            self._acknowledger.answer_begins()
+
+    async def _first_answer(self, user_input, chat_log):
         """Each agent joins the open chat log (same conversation ID), so they share the history."""
         if user_input.text == NOT_UNDERSTOOD:
             return self._answer(user_input, chat_log, self._not_understood_message)
@@ -150,7 +163,7 @@ class FriendlyAgent(conversation.ConversationEntity):
     async def _ask(self, agent, user_input, chat_log, start, patience):
         """The agent's answer, or None if it failed or did nothing for too long."""
         began = self.hass.loop.time()
-        activity = _Activity(chat_log, self.hass.loop.time)
+        activity = _Activity(chat_log, self.hass.loop.time, self._answer_begins)
         single = not SEVERAL_REQUESTS.search(user_input.text)
         # Same context, so the agent joins the open chat log.
         task = self.hass.async_create_task(
@@ -194,8 +207,8 @@ class FriendlyAgent(conversation.ConversationEntity):
         _LOGGER.warning("%s failed: %s", agent, response.speech.get("plain", {}).get("speech"))
         return None
 
-    @staticmethod
-    def _answer(user_input, chat_log, text):
+    def _answer(self, user_input, chat_log, text):
+        self._answer_begins()
         content = conversation.AssistantContent(agent_id=user_input.agent_id, content=text)
         chat_log.async_add_assistant_content_without_tools(content)
         if chat_log.delta_listener:  # the voice may already be speaking the beginning of an answer
@@ -217,10 +230,11 @@ class _Activity:
     chat log's listener (the voice, if any) is told at that moment, so this listens in its place.
     """
 
-    def __init__(self, chat_log, clock):
+    def __init__(self, chat_log, clock, on_words):
         self.seen = False
         self._chat_log = chat_log
         self._clock = clock
+        self._on_words = on_words
         self._tools = {}
         self._listener = chat_log.delta_listener
         chat_log.delta_listener = self._heard
@@ -230,6 +244,8 @@ class _Activity:
 
     def _heard(self, chat_log, delta):
         self.seen = True
+        if delta.get("role") != "tool_result" and delta.get("content"):
+            self._on_words()  # before the voice hears them
         for call in delta.get("tool_calls") or []:
             self._tools[call.id] = self._clock()
         if (began := self._tools.pop(delta.get("tool_call_id"), None)) is not None:

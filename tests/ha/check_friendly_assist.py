@@ -103,6 +103,27 @@ async def check_acknowledge(hass):
         hass.states.async_set("assist_satellite.voix", after); await asyncio.sleep(0.25)
         print("acknowledge", before, after, len(spoken)); assert len(spoken) == count
         assert all(d["media_player_entity_id"] == "media_player.voix" for d in spoken)
+    # An answer that begins: « un instant » is dropped, even at the last moment (being sent) and while
+    # the device still says « processing »
+    async def slow_speak(call): await asyncio.sleep(0.1); spoken.append(call.data)
+    hass.services.async_register("tts", "speak", slow_speak)
+    for when in (0.05, 0.15):
+        spoken.clear(); hass.states.async_set("assist_satellite.voix", "listening"); ack.speech_ended(hass)
+        hass.states.async_set("assist_satellite.voix", "processing"); await asyncio.sleep(when)
+        ack.answer_begins(); await asyncio.sleep(0.3); assert not spoken, when
+        hass.states.async_set("assist_satellite.voix", "listening"); ack.speech_ended(hass)
+        hass.states.async_set("assist_satellite.voix", "processing"); await asyncio.sleep(when)
+        hass.states.async_set("assist_satellite.voix", "responding"); await asyncio.sleep(0.3); assert not spoken, when
+    # The agent says so at its first word (not at a tool, nor at its last word)
+    agent = hass.data[DATA_COMPONENT].get_entity("conversation.friendly_assist")
+    began, clock = [], hass.loop.time
+    class Spy:
+        def answer_begins(self): began.append(clock())
+    agent._acknowledger = Spy()
+    for text, first in (("lent parle", 0), ("lent outil", 1.2)):  # 0.6 s of silence, then a 0.6 s tool
+        began.clear(); start = clock()
+        await conversation.async_converse(hass, text, None, core.Context(), "fr", "conversation.friendly_assist")
+        print("first word", text, round(began[0] - start, 2)); assert abs(began[0] - start - first) < 0.2 and clock() - start > 0.5
 async def main():
     from homeassistant import bootstrap
     hass = core.HomeAssistant(tempfile.mkdtemp()); loader.async_setup(hass)
@@ -231,13 +252,13 @@ async def main():
                 listener = log.delta_listener; keep, cid = cid, ses.conversation_id
                 assert await say(text) == expected and log.delta_listener is listener; cid = keep
             print("voice heard", heard); assert "".join(heard) == ("Je fini" if "parle" in text else "")
+    await check_acknowledge(hass)
     hass.states.async_remove("conversation.fake"); await hass.data[DATA_COMPONENT].async_remove_entity("conversation.fake")
     assert await say("absent") == "secours : absent"
     assert await say("les deux bis") == MSG
     assert await say(fa.NOT_UNDERSTOOD) == UNCLEAR
     await check_speech(hass)
     await check_voice(hass)
-    await check_acknowledge(hass)
     print("direct features", hass.states.get("conversation.friendly_assist").attributes)
     print("ALL OK")
     await hass.async_stop(force=True)

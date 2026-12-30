@@ -139,6 +139,8 @@ Add-on `homeassistant/custom_components/friendly_assist` (config: `packages/voic
 - [x] An AI that gives no sign of life for 5 s (`agent_patience`) is dropped for the backup, never once
       it has spoken or started a tool; each tool's time is logged. Proven 2026-12-30 17:20: Gemini dropped
       after 5.0 s, the backup answered in 2.0 s
+- [ ] « Un instant » replaced an answer that had just begun (1 time out of 30, 2026-12-30 17:22): it is
+      now cancelled at the answer's first word. Built; to deploy
 - [ ] Resuming a podcast answers late: `lms_recent` took 8.6 s (it waits for playback, jumps, checks).
       Idea: answer at once, jump in the background
 - [ ] « La Première » isn't among the stations, so `play` falls back to a YouTube search
