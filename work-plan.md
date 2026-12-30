@@ -132,10 +132,11 @@ Add-on `homeassistant/custom_components/friendly_assist` (config: `packages/voic
 - [ ] Speed, second round. Measured 2026-12-30 on 5 requests, from end of sentence to answer decided:
       3.4 to 4.8 s, and one at 10.8 s (both recognitions slow). « Un instant » came every time.
       Google 3.1 took 2.3–2.5 s or failed; the 3.5 backup about 1 s once asked, but 7.5 s in the
-      slow case. `speech_patience` set to 1 s, to be
-      deployed and measured. To consider: 3.5 first; the device's end-of-speech setting
+      slow case. With `speech_patience: 1` (17:06-17:10, 10
+      requests): recognition typically 2.0 s instead of 2.6 s, the backup winning 5 times out of 9; both
+      overloaded once. Now the worst waits are the AI's answer: 27.3 s once, 7.4 s with an Internet search. To consider: 3.5 first; the device's end-of-speech setting
       on "aggressive" (2.5 to 7.6 s between wake-up and end of sentence)
 - [ ] Natural reading of times (« 16 h 48 » heard as « 16 heures 48 »), degrees and « n° »
-      (`spoken.py`, `voice.py`): installed 2026-12-30, but Home Assistant not restarted since and the
-      voice not yet selected, so not in use nor voice-tested
+      (`spoken.py`, `voice.py`): in use since 2026-12-30 17:06; to
+      confirm by ear on a time given by Gemini
 - [ ] Hear the apology on a simulated Gemini failure (postponed by the user)
