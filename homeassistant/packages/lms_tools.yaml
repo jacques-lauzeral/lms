@@ -22,7 +22,7 @@ script:
       search phrase. If the answer says "ask" is true, read "say" back to the user as a question
       instead of assuming — do not call play again until they've answered. Not for volume,
       pause, stop, skipping or "what's playing" — use LMS - Control playback for those.
-      To play again something returned by LMS - What was played recently, pass its id as
+      To play again something returned by LMS - Listening history, pass its id as
       history_id and leave what empty. Always pass either what or history_id.
     mode: parallel
     fields:
@@ -31,7 +31,7 @@ script:
         selector:
           text:
       history_id:
-        description: "id of an entry returned by LMS - What was played recently, to play that exact item again. Optional."
+        description: "id of an entry returned by LMS - Listening history, to play that exact item again. Optional."
         selector:
           number:
             min: 1
@@ -185,18 +185,26 @@ script:
       - *ret_stop
 
   lms_recent:
-    alias: "LMS - What was played recently"
+    alias: "LMS - Listening history"
     description: >-
       The household's listening history: what was played, where and when. Use it for "what did I
       listen to yesterday / two days ago / on Monday morning", and to resume or replay something
-      that is no longer playing ("resume the podcast from yesterday morning"). Read "say" to the
-      user. If they then pick one ("yes, that one", "the morning one", "the one about X"), call
-      LMS - Play anything with that entry's id as history_id; if several entries fit, ask one
-      short question first. If they asked straight away to resume something and there is only
-      one result, play it without asking. Never say an id aloud. Podcasts resume where they
+      that is no longer playing: "resume the podcast from two days ago" ("reprends le podcast
+      d'avant-hier") is ONE call with resume = true, which finds it and starts it. Always read
+      "say" to the user as it is; if it contains a question, wait for the answer. If they then
+      pick one ("yes, that one", "the morning one", "the one about X"), you MUST call LMS - Play
+      anything with that entry's id as history_id: nothing plays until you do. Never claim that
+      nothing was found when "recent" isn't empty. Never say an id aloud. Podcasts resume where they
       stopped, everything else restarts from the beginning. A plain "resume" ("reprends") after a pause is LMS - Control playback instead.
     mode: parallel
     fields:
+      resume:
+        description: >-
+          true if the user wants to hear it again or carry on with it ("reprends", "relance",
+          "remets", "continue"); false if they only ask what was played.
+        required: true
+        selector:
+          boolean:
       when:
         description: >-
           The period, in the user's own French words — do not convert it to a date: "aujourd'hui",
@@ -215,7 +223,7 @@ script:
         selector:
           text:
       player:
-        description: "Limit to one player: Radio, Salon, Cinéma or Salle à manger. Optional."
+        description: "Only what was played on this player (with resume = true: where to play it): Radio, Salon, Cinéma or Salle à manger. Optional, leave empty if the user named no room."
         selector:
           text:
       limit:
@@ -229,7 +237,8 @@ script:
         data:
           path: >-
             recent?{{ {'when': when | default(''), 'kind': kind | default(''), 'show': show | default(''),
-            'player': player | default(''), 'limit': limit | default(10)} | urlencode }}
+            'player': player | default(''), 'limit': limit | default(10),
+            'resume': 'true' if resume | default(false) else 'false'} | urlencode }}
         response_variable: r
       - *ret_vars
       - *ret_stop

@@ -758,6 +758,37 @@ class TestListener(Base):
                 self.assertFalse(t.r_play({"history_id": i})["resumed"])
                 self.assertEqual(self.jumps, [])
 
+    def test_resume_in_one_call(self):
+        self.listened_to(1200)
+        self.now += datetime.timedelta(days=2)
+        t._log_play("station", "FIP", "Radio", url="http://fip")
+        t._log_play("music", "Kind of Blue", "Radio", show="Miles Davis", url="album:10")
+        self.simulate_start()
+        # "limit" and "player" as the model may fill them; the episode was played in the Salon
+        r = t.r_recent({"when": "avant-hier", "kind": "podcast", "resume": "true", "limit": "10", "player": "Radio"})
+        self.assertEqual(r["say"], "Je reprends « Ancien », là où tu en étais.")
+        self.assertEqual(self.jumps, [1185])
+
+    def test_resume_without_period_takes_the_last_one_but_never_a_station(self):
+        self.listened_to(None)
+        t._log_play("station", "FIP", "Radio", url="http://fip")
+        self.assertEqual(t.r_recent({"resume": "true"})["playing"], "Ancien")
+
+    def test_resume_asks_which_one_and_plays_nothing(self):
+        self.listened_to(1200)
+        t._log_play("podcast", "Autre", "Radio", url="https://ex.org/autre.mp3")
+        r = t.r_recent({"when": "aujourd'hui", "resume": "true", "limit": "1"})
+        self.assertTrue(r["ask"])
+        self.assertEqual(len(r["recent"]), 2)
+        self.assertTrue(r["say"].endswith("Lequel veux-tu ?"))
+        self.assertEqual(self.lms.played(), [])
+
+    def test_resume_nothing_found_and_plain_question_play_nothing(self):
+        self.listened_to(1200)
+        self.assertIn("rien noté", t.r_recent({"when": "hier", "resume": "true"})["say"])
+        self.assertIn("Tu veux le reprendre", t.r_recent({"when": "aujourd'hui", "resume": "false"})["say"])
+        self.assertEqual(self.lms.played(), [])
+
     def test_latest_real_position_counts(self):
         i = self.listened_to(600)
         self.listened_to(1500)

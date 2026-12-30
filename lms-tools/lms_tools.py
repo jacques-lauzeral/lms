@@ -16,7 +16,8 @@ Routes (GET, query-string parameters) — assistant-facing, intent-level:
   /follow?what=&kind=&source=       subscribe to a podcast or YouTube entry
   /unfollow?what=&kind=&confirm=    unsubscribe ; call again with confirm=true to actually remove
   /play?history_id=&player=         replay one exact entry returned by /recent
-  /recent?when=&kind=&show=&player=&limit=   what was played, where, when. when = French words
+  /recent?when=&kind=&show=&player=&limit=&resume=   what was played, where, when.
+                                     resume=true: play it again straight away (or ask which one). when = French words
                                      (« avant-hier », « hier soir », « lundi matin »...) or YYYY-MM-DD
 
 Infrastructure routes (not assistant tools):
@@ -999,6 +1000,9 @@ def r_recent(p):
     limit = max(1, min(int(float(p.get("limit") or 10)), 50))
     now = _now()
     when, player, show = ((p.get(k) or "").strip() for k in ("when", "player", "show"))
+    # "Resume the podcast from two days ago" in one call: the model often stopped after the first of
+    # two (find, then play). The player is then where to play, not a filter.
+    resume = norm(p.get("resume")) in ("true", "1", "yes", "on")
     kind = norm(p.get("kind"))
     if kind and kind != "all" and kind not in KINDS:
         return {"say": "Tu parles de podcasts, de musique ou de radio ?", "ask": True, "recent": []}
@@ -1014,8 +1018,10 @@ def r_recent(p):
         hist = [h for h in hist if h["kind"] == KINDS[kind]]
     # Listening time is unknown for older entries and until playback has really started: kept.
     hist = [h for h in hist if h.get("listened") is None or h["listened"] >= FALSE_START_SEC]
-    if player:
+    if player and not resume:
         hist = [h for h in hist if norm(player) in norm(h.get("player"))]
+    if resume and not kind:
+        hist = [h for h in hist if h["kind"] != "station"]
     if show:
         hist = [h for h in hist if _matches_show(h, show)]
     latest = {}
@@ -1023,7 +1029,10 @@ def r_recent(p):
         key = (h["kind"], _media_key(h.get("url")) or norm(h["name"]))
         latest.pop(key, None)
         latest[key] = h
-    items = list(latest.values())[-limit:]
+    items = list(latest.values())
+    if resume and items and (len(items) == 1 or not (when or show)):
+        return _replay(items[-1]["id"], player)  # nothing specified: the last one
+    items = items[-(10 if resume else limit):]
     if not when:
         items.reverse()  # "what did I listen to lately": newest first; a given period: in order
     if not items:
@@ -1041,9 +1050,11 @@ def r_recent(p):
     else:
         say = f"{count}, dont : {' ; '.join(spoken)}"
     say += "."
-    if any(h["kind"] != "station" for h in items):
+    if resume:
+        say += " Lequel veux-tu ?"
+    elif any(h["kind"] != "station" for h in items):
         say += " Tu veux le reprendre ?" if n == 1 else " Tu veux en reprendre un ?"
-    return {"say": say, "recent": [
+    return {"say": say, **({"ask": True} if resume else {}), "recent": [
         {"id": h["id"], "name": h["name"], "show": h.get("show"), "kind": h["kind"], "player": h["player"],
          "when": _moment(h["at"], now, with_day=True),
          "time": datetime.datetime.fromtimestamp(h["at"]).strftime("%Y-%m-%d %H:%M")} for h in items]}

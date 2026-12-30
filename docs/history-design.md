@@ -126,6 +126,11 @@ No new tool: `recent` and `play` are extended.
   reprendre un ? » when they can be replayed. Nothing found: « Je n'ai rien noté pour avant-hier. »
 - Each result returns `id`, `name`, `show`, `kind`, `player` and a readable day and time.
 
+**`resume=true`** (added after two live tests on 2026-12-30 where the model found the episode, then
+never called `play`): find and start in **one call**. One match → played, at its saved position.
+Several → « … Lequel veux-tu ? ». No period or show given → the last item played, stations excluded.
+`player` is then where to play, not a filter. The field is required, so the model has to choose.
+
 ### `play(..., history_id=None)`
 
 - Replays that exact entry, on the requested player or the default one. `what` becomes optional
