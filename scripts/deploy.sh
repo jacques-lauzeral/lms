@@ -36,7 +36,7 @@ deploy_ha() {
     tail -n 1 $STAGE/check.log
     sudo install -d /opt/homeassistant/ha-config/packages /opt/homeassistant/ha-config/custom_components/friendly_assist
     sudo install -m 644 $STAGE/*.yaml /opt/homeassistant/ha-config/packages/
-    sudo install -m 644 $STAGE/friendly_assist/* /opt/homeassistant/ha-config/custom_components/friendly_assist/
+    sudo install -m 644 $STAGE/friendly_assist/*.py $STAGE/friendly_assist/*.json /opt/homeassistant/ha-config/custom_components/friendly_assist/
     docker exec homeassistant python3 -m homeassistant --script check_config -c /config
     cd /opt/homeassistant && docker compose restart homeassistant"
   echo "Pensez à exposer les nouveaux scripts à Assist (Paramètres > Assistants vocaux > Exposer)."
