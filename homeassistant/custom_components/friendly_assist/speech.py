@@ -1,4 +1,5 @@
 """Speech recognition that tries several engines on the same recording."""
+import asyncio
 import logging
 
 from homeassistant.components import stt
@@ -10,37 +11,19 @@ _LOGGER = logging.getLogger(__name__)
 NOT_UNDERSTOOD = "(parole non comprise)"
 
 
-class Recording:
-    """Keeps the audio while the first engine receives it live, to give it again to the next ones."""
-
-    def __init__(self, stream):
-        self._live = aiter(stream)
-        self._chunks = []
-        self.error = None  # the microphone stream itself failed: no engine can help
-
-    async def play(self):
-        for chunk in list(self._chunks):
-            yield chunk
-        while True:  # the rest, if the previous engine failed before the end
-            try:
-                chunk = await anext(self._live)
-            except StopAsyncIteration:
-                return
-            except Exception as err:
-                self.error = err
-                raise
-            self._chunks.append(chunk)
-            yield chunk
-
-
 class FriendlySpeechToText(stt.SpeechToTextEntity):
-    """Text from the first engine that understands. Engines that don't exist (yet) are skipped."""
+    """Text from the first engine that understands. Engines that don't exist (yet) are skipped.
 
-    def __init__(self, name, engines):
+    The next engine is asked when one fails, or as well when it's slow: the first answer wins.
+    """
+
+    def __init__(self, name, engines, patience, acknowledger):
         self._attr_name = name
         self._attr_unique_id = "friendly_assist"
         self.entity_id = "stt.friendly_assist"
         self._engines = engines
+        self._patience = patience
+        self._acknowledger = acknowledger
 
     def _available(self):
         found = ((e, stt.async_get_speech_to_text_entity(self.hass, e)) for e in self._engines)
@@ -76,22 +59,51 @@ class FriendlySpeechToText(stt.SpeechToTextEntity):
         return self._capability("supported_channels", [stt.AudioChannels.CHANNEL_MONO])
 
     async def async_process_audio_stream(self, metadata, stream):
-        recording, failed = Recording(stream), False
-        for entity_id, engine in self._available():
-            if not engine.check_metadata(metadata):
-                _LOGGER.warning("%s doesn't support this audio or language, skipped", entity_id)
-                continue
-            try:
-                result = await engine.internal_async_process_audio_stream(metadata, recording.play())
-            except Exception:
-                if recording.error:
-                    raise
-                _LOGGER.exception("%s failed", entity_id)
-            else:
-                if result.result == stt.SpeechResultState.SUCCESS and (result.text or "").strip():
-                    if failed:
-                        _LOGGER.warning("%s understood after a failure", entity_id)
-                    return result
-                _LOGGER.warning("%s failed or heard nothing", entity_id)
-            failed = True
+        chunks = [chunk async for chunk in stream]  # Gemini needs the whole recording anyway
+        start = self.hass.loop.time()
+        if self._acknowledger:
+            self._acknowledger.speech_ended(self.hass)
+        waiting = self._available()
+        running = {}
+        try:
+            while waiting or running:
+                if waiting:
+                    entity_id, engine = waiting.pop(0)
+                    task = self.hass.async_create_task(self._listen(entity_id, engine, metadata, chunks))
+                    running[task] = entity_id
+                done, _ = await asyncio.wait(
+                    running,
+                    timeout=self._patience if waiting else None,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in done:
+                    entity_id = running.pop(task)
+                    if text := task.result():
+                        _LOGGER.info("speech: %s in %.1f s", entity_id, self.hass.loop.time() - start)
+                        return stt.SpeechResult(text, stt.SpeechResultState.SUCCESS)
+        finally:
+            for task in running:
+                task.cancel()
+        _LOGGER.info("speech: nothing understood in %.1f s", self.hass.loop.time() - start)
         return stt.SpeechResult(NOT_UNDERSTOOD, stt.SpeechResultState.SUCCESS)
+
+    @staticmethod
+    async def _listen(entity_id, engine, metadata, chunks):
+        """The text this engine understood, or None."""
+
+        async def recording():
+            for chunk in chunks:
+                yield chunk
+
+        if not engine.check_metadata(metadata):
+            _LOGGER.warning("%s doesn't support this audio or language, skipped", entity_id)
+            return None
+        try:
+            result = await engine.internal_async_process_audio_stream(metadata, recording())
+        except Exception:
+            _LOGGER.exception("%s failed", entity_id)
+            return None
+        if result.result == stt.SpeechResultState.SUCCESS and (result.text or "").strip():
+            return result.text
+        _LOGGER.warning("%s failed or heard nothing", entity_id)
+        return None

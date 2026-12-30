@@ -13,6 +13,19 @@ friendly_assist:
     - stt.google_ai_stt
     - stt.reconnaissance_de_secours  # same principle; also skipped until it exists
     # Whisper (stt.faster_whisper) left out on purpose: poor accuracy, and it can turn a noise into a request.
+  speech_patience: 2  # seconds before the backup is asked as well; the first answer wins
+  acknowledge:  # on the voice device, when nothing has been answered after this many seconds
+    after: 3
+    message: "Un instant."
+    tts_engine: tts.piper
+    language: fr_FR
+    voice: fr_FR-pierre-medium
   error_message: "Désolé, je n'arrive pas à répondre pour le moment. Réessaie dans quelques minutes."
   # Overloaded or unclear speech: Home Assistant can't tell them apart.
   not_understood_message: "Désolé, je n'ai pas compris. Réessaie dans un instant."
+
+# One line per request with the time taken by each step.
+logger:
+  default: warning
+  logs:
+    custom_components.friendly_assist: info

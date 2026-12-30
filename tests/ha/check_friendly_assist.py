@@ -11,7 +11,7 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import friendly_assist as fa
-from homeassistant import core, loader
+from homeassistant import config_entries, core, loader
 from homeassistant.components import conversation, stt
 from homeassistant.components.stt.const import DATA_COMPONENT as STT_COMPONENT
 from homeassistant.exceptions import HomeAssistantError
@@ -31,6 +31,7 @@ class Ear(stt.SpeechToTextEntity):
         self.heard = b""
         async for chunk in stream:
             self.heard += chunk
+            if self.mode == "slow": await asyncio.sleep(0.3)
             if self.mode == "bug": raise RuntimeError("boom")
         if self.mode == "503": return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
         return stt.SpeechResult("" if self.mode == "empty" else f"{self._attr_name}:{self.heard.decode()}", stt.SpeechResultState.SUCCESS)
@@ -53,12 +54,31 @@ async def check_speech(hass):
     assert await listen() == "un:mets France Inter" and two.heard is None
     for failure in ("503", "empty", "bug"):  # the backup always gets the whole recording
         assert await listen(failure) == "deux:mets France Inter"
+    t = hass.loop.time(); assert await listen("slow") == "deux:mets France Inter"; assert hass.loop.time() - t < 0.5
+    assert await listen("slow", "503") == "un:mets France Inter"  # the slow one still counts
     assert await listen("bad") == "deux:mets France Inter"
     assert await listen("503", "503") == fa.NOT_UNDERSTOOD
     try: await listen(broken=True); raise AssertionError("should fail")
     except TimeoutError: assert two.heard is None  # as without the add-on
+async def check_acknowledge(hass):
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+    from friendly_assist.acknowledge import Acknowledger
+    entry = config_entries.ConfigEntry(data={}, discovery_keys={}, domain="t", minor_version=1, options={}, source="user", subentries_data=None, title="t", unique_id=None, version=1)
+    hass.config_entries._entries[entry.entry_id] = entry
+    device = dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id, identifiers={("t", "1")})
+    for domain in ("assist_satellite", "media_player"):
+        er.async_get(hass).async_get_or_create(domain, "t", "1", suggested_object_id="voix", device_id=device.id)
+    spoken = []
+    async def speak(call): spoken.append(call.data)
+    hass.services.async_register("tts", "speak", speak)
+    ack = Acknowledger({"after": 0.1, "message": "Un instant.", "tts_engine": "tts.x", "language": "fr_FR", "voice": "v"})
+    for before, after, count in (("listening", "processing", 1), ("listening", "responding", 0), ("idle", "idle", 0)):
+        spoken.clear(); hass.states.async_set("assist_satellite.voix", before); ack.speech_ended(hass)
+        hass.states.async_set("assist_satellite.voix", after); await asyncio.sleep(0.25)
+        print("acknowledge", before, after, len(spoken)); assert len(spoken) == count
+        assert all(d["media_player_entity_id"] == "media_player.voix" for d in spoken)
 async def main():
-    from homeassistant import bootstrap, config_entries
+    from homeassistant import bootstrap
     hass = core.HomeAssistant(tempfile.mkdtemp()); loader.async_setup(hass)
     hass.config.skip_pip = True
     hass.config_entries = config_entries.ConfigEntries(hass, {})
@@ -69,6 +89,8 @@ async def main():
         async def _async_handle_message(self, ui, log):
             if ui.text == "503": raise HomeAssistantError("Sorry, I had a problem getting a response from Google Generative AI.: high demand")
             if ui.text == "bug": raise RuntimeError("boom")
+            if ui.text.startswith("mets"):
+                await self.play(ui, log)
             if ui.text.startswith("action"):
                 call = llm.ToolInput(tool_name="lms_play", tool_args={}, id="t1")
                 log.content.append(conversation.AssistantContent(agent_id=self.entity_id, tool_calls=[call]))
@@ -78,6 +100,19 @@ async def main():
                 raise HomeAssistantError("503 after the action")
             log.async_add_assistant_content_without_tools(conversation.AssistantContent(agent_id=self.entity_id, content=f"vu {len(log.content)} : {ui.text} ?"))
             return conversation.async_get_result_from_chat_log(ui, log)
+        finished = 0
+        async def play(self, ui, log):
+            """Calls the tools, then takes 1 s to write its own answer, as Gemini does."""
+            sayings = [("script__lms_play", True, "Je mets FIP.")]
+            if "volume" in ui.text: sayings.append(("script__lms_control", True, "Le son est à 30."))
+            if "inconnu" in ui.text: sayings = [("script__lms_play", False, "Introuvable.")]
+            if "cherche" in ui.text: sayings = [("script__lms_find", True, "Trouvé.")]
+            calls = [llm.ToolInput(tool_name=n, tool_args={}, id=f"c{i}") for i, (n, _, _) in enumerate(sayings)]
+            log.content.append(conversation.AssistantContent(agent_id=self.entity_id, tool_calls=calls))
+            for i, (n, ok, say) in enumerate(sayings):
+                await asyncio.sleep(0.1)
+                log.content.append(conversation.ToolResultContent(agent_id=self.entity_id, tool_call_id=f"c{i}", tool_name=n, result=llm.ToolResult(data={"result": {"resultat": {"ok": ok, "say": say}}})))
+            await asyncio.sleep(1); type(self).finished += 1
     class Backup(conversation.ConversationEntity):
         _attr_name = "Backup"; entity_id = "conversation.backup"; supported_languages = "*"
         asked = []
@@ -90,7 +125,7 @@ async def main():
             return conversation.async_get_result_from_chat_log(ui, log)
     await hass.data[DATA_COMPONENT].async_add_entities([Fake()])
     hass.data[STT_COMPONENT] = entity_component.EntityComponent(logging.getLogger("s"), "stt", hass)
-    conf = fa.CONFIG_SCHEMA({"friendly_assist": {"name": "T", "agents": ["conversation.fake", "conversation.backup"], "error_message": MSG, "not_understood_message": UNCLEAR, "speech_engines": ["stt.un", "stt.absent", "stt.deux"]}})
+    conf = fa.CONFIG_SCHEMA({"friendly_assist": {"name": "T", "agents": ["conversation.fake", "conversation.backup"], "error_message": MSG, "not_understood_message": UNCLEAR, "speech_patience": 0.2, "speech_engines": ["stt.un", "stt.absent", "stt.deux"]}})
     assert await fa.async_setup(hass, conf)
     cid = None
     async def say(text, agent="conversation.friendly_assist"):
@@ -114,6 +149,14 @@ async def main():
     assert "apres" in await say("apres")
     assert await say("action") == "Je mets FIP."  # what the tool did, not an apology
     assert await say("action sans reponse") == MSG
+    async def timed(text):
+        t = hass.loop.time(); return await say(text), hass.loop.time() - t
+    # The tool's sentence at once, without waiting for the AI to repeat it
+    said, sec = await timed("mets fip"); assert said == "Je mets FIP." and sec < 0.6 and Fake.finished == 0
+    said, sec = await timed("mets fip volume 30"); assert said == "Je mets FIP. Le son est à 30." and sec < 0.8 and Fake.finished == 0
+    for text in ("mets fip et baisse", "mets inconnu", "mets cherche"):  # the AI must finish these
+        said, sec = await timed(text); assert text in said and sec > 1
+    assert Fake.finished == 3 and "apres" in await say("apres")
     # 2. With a backup, in a new conversation
     await hass.data[DATA_COMPONENT].async_add_entities([Backup()]); cid = None
     assert "bonjour" in await say("bonjour"); assert Backup.asked == []
@@ -129,6 +172,7 @@ async def main():
     assert await say("les deux bis") == MSG
     assert await say(fa.NOT_UNDERSTOOD) == UNCLEAR
     await check_speech(hass)
+    await check_acknowledge(hass)
     print("direct features", hass.states.get("conversation.friendly_assist").attributes)
     print("ALL OK")
     await hass.async_stop(force=True)

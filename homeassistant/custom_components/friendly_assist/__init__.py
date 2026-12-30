@@ -3,7 +3,8 @@ tries the next one in the list. If none can answer, it says a plain sentence ins
 technical error aloud.
 
 An action is never done twice: once a tool has been called, no other agent is tried, and the tool's
-own ready-made sentence ("say", from lms-tools) is spoken instead of the missing answer.
+own ready-made sentence ("say", from lms-tools) is spoken instead of the missing answer. That sentence
+is also spoken at once after a simple "play" or "control", without waiting for the AI to repeat it.
 
 Speech recognition works the same way (speech.py), on one recording of what was said.
 
@@ -11,7 +12,9 @@ Configured in YAML (homeassistant/packages/voice_assistant.yaml); chosen as the 
 and the speech recognition in Settings > Voice assistants. Technical errors go to the Home Assistant log.
 Agents that don't exist (yet) are skipped.
 """
+import asyncio
 import logging
+import re
 
 import voluptuous as vol
 
@@ -20,10 +23,16 @@ from homeassistant.components.conversation.const import DATA_COMPONENT
 from homeassistant.components.stt.const import DATA_COMPONENT as STT_COMPONENT
 from homeassistant.helpers import config_validation as cv, intent
 
+from .acknowledge import Acknowledger
 from .speech import NOT_UNDERSTOOD, FriendlySpeechToText
 
 DOMAIN = "friendly_assist"
 _LOGGER = logging.getLogger(__name__)
+
+# Tools whose sentence is the whole answer. The others (search, history...) may be a first step.
+FINAL_TOOLS = ("lms_play", "lms_control")
+# « Mets France Inter et baisse le son »: the AI may do these one after the other, so let it finish.
+SEVERAL_REQUESTS = re.compile(r"\b(et|puis|ensuite|après|aussi)\b|[,;]", re.IGNORECASE)
 
 CONFIG_SCHEMA = vol.Schema(
     {
@@ -32,6 +41,17 @@ CONFIG_SCHEMA = vol.Schema(
                 vol.Required("name"): cv.string,
                 vol.Required("agents"): vol.All(cv.ensure_list, [cv.entity_id], vol.Length(min=1)),
                 vol.Required("speech_engines"): vol.All(cv.ensure_list, [cv.entity_id], vol.Length(min=1)),
+                # Seconds after the end of the sentence before the next engine is asked as well.
+                vol.Optional("speech_patience", default=2): vol.Coerce(float),
+                vol.Optional("acknowledge"): vol.Schema(
+                    {
+                        vol.Required("after"): vol.Coerce(float),
+                        vol.Required("message"): cv.string,
+                        vol.Required("tts_engine"): cv.entity_id,
+                        vol.Required("language"): cv.string,
+                        vol.Required("voice"): cv.string,
+                    }
+                ),
                 vol.Required("error_message"): cv.string,
                 vol.Required("not_understood_message"): cv.string,
             }
@@ -48,7 +68,14 @@ async def async_setup(hass, config):
             [FriendlyAgent(conf["name"], conf["agents"], conf["error_message"], conf["not_understood_message"])]
         )
         await hass.data[STT_COMPONENT].async_add_entities(
-            [FriendlySpeechToText(conf["name"], conf["speech_engines"])]
+            [
+                FriendlySpeechToText(
+                    conf["name"],
+                    conf["speech_engines"],
+                    conf["speech_patience"],
+                    Acknowledger(conf["acknowledge"]) if "acknowledge" in conf else None,
+                )
+            ]
         )
     return True
 
@@ -87,7 +114,7 @@ class FriendlyAgent(conversation.ConversationEntity):
             if not conversation.async_get_agent_info(self.hass, agent):
                 _LOGGER.info("%s doesn't exist, skipped", agent)
                 continue
-            if result := await self._ask(agent, user_input, chat_log):
+            if result := await self._ask(agent, user_input, chat_log, start):
                 return result
             turn = chat_log.content[start:]
             if any(c.role == "tool_result" or getattr(c, "tool_calls", None) for c in turn):
@@ -102,10 +129,12 @@ class FriendlyAgent(conversation.ConversationEntity):
             response=response, conversation_id=chat_log.conversation_id
         )
 
-    async def _ask(self, agent, user_input, chat_log):
+    async def _ask(self, agent, user_input, chat_log, start):
         """The agent's answer, or None if it failed."""
-        try:
-            result = await conversation.async_converse(
+        began = self.hass.loop.time()
+        # Same context, so the agent joins the open chat log.
+        task = self.hass.async_create_task(
+            conversation.async_converse(
                 self.hass,
                 user_input.text,
                 chat_log.conversation_id,
@@ -116,9 +145,22 @@ class FriendlyAgent(conversation.ConversationEntity):
                 satellite_id=user_input.satellite_id,
                 extra_system_prompt=user_input.extra_system_prompt,
             )
+        )
+        try:
+            if not SEVERAL_REQUESTS.search(user_input.text):
+                while not (await asyncio.wait({task}, timeout=0.05))[0]:
+                    if said := _final_sentence(chat_log.content[start:]):
+                        task.cancel()
+                        await asyncio.wait({task}, timeout=1)
+                        _LOGGER.info("answer: %s in %.1f s, tool's sentence", agent, self.hass.loop.time() - began)
+                        return self._answer(user_input, chat_log, said)
+            result = await task
+            _LOGGER.info("answer: %s in %.1f s", agent, self.hass.loop.time() - began)
         except Exception:
             _LOGGER.exception("%s failed", agent)
             return None
+        finally:
+            task.cancel()
         response = result.response
         if response.response_type != intent.IntentResponseType.ERROR:
             return result
@@ -127,6 +169,11 @@ class FriendlyAgent(conversation.ConversationEntity):
 
     @staticmethod
     def _answer(user_input, chat_log, text):
+        content = conversation.AssistantContent(agent_id=user_input.agent_id, content=text)
+        chat_log.async_add_assistant_content_without_tools(content)
+        if chat_log.delta_listener:  # the voice may already be speaking the beginning of an answer
+            chat_log.delta_listener(chat_log, {"role": "assistant"})
+            chat_log.delta_listener(chat_log, {"content": text})
         response = intent.IntentResponse(language=user_input.language)
         response.async_set_speech(text)
         return conversation.ConversationResult(
@@ -136,17 +183,33 @@ class FriendlyAgent(conversation.ConversationEntity):
         )
 
 
+def _final_sentence(turn):
+    """The tool's sentence, once every action asked for has succeeded and nothing else is expected."""
+    calls = [call for c in turn for call in getattr(c, "tool_calls", None) or []]
+    results = {c.tool_call_id: c.result.data for c in turn if c.role == "tool_result"}
+    if not calls or any(call.id not in results for call in calls):
+        return None
+    sentences = []
+    for call in calls:
+        answer = _find_answer(results[call.id])
+        if not call.tool_name.endswith(FINAL_TOOLS) or not answer or not answer.get("ok"):
+            return None
+        sentences.append(answer["say"])
+    return " ".join(dict.fromkeys(sentences))
+
+
 def _said_by_tools(turn):
     """The last sentence prepared by lms-tools during this turn, if any."""
     for content in reversed(turn):
-        if content.role == "tool_result" and (said := _find_say(content.result.data)):
-            return said
+        if content.role == "tool_result" and (answer := _find_answer(content.result.data)):
+            return answer["say"]
     return None
 
 
-def _find_say(data):
+def _find_answer(data):
+    """lms-tools' answer ({"ok", "say", ...}) inside what Home Assistant wraps around it."""
     if not isinstance(data, dict):
         return None
     if isinstance(data.get("say"), str) and data["say"]:
-        return data["say"]
-    return next((said for value in data.values() if (said := _find_say(value))), None)
+        return data
+    return next((found for value in data.values() if (found := _find_answer(value))), None)
