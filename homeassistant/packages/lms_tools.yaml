@@ -19,7 +19,10 @@ script:
       Plays a station, a music album, a podcast or YouTube episode, or — if nothing matches —
       an immediate YouTube search, on a player. Use this for any "play X" request, whatever the
       source: station name, album/artist, podcast or YouTube show name, YouTube link, or a free
-      search phrase. If the answer says "ask" is true, read "say" back to the user as a question
+      search phrase. The household's stations are France Culture, France Inter, France Musique,
+      FIP and La Première. "La Première" is the name of an RTBF station: "mets la première" or
+      "la première" means play that station, not "the first one" or the previous track (unless
+      you have just offered a choice). If the answer says "ask" is true, read "say" back to the user as a question
       instead of assuming — do not call play again until they've answered. Not for volume,
       pause, stop, skipping or "what's playing" — use LMS - Control playback for those.
       To play again something returned by LMS - Listening history, pass its id as
@@ -250,7 +253,8 @@ script:
       maximum), mute/unmute, stop or pause, resume, skip to the next/previous track, or say
       what's playing. Use this for any request about the sound or the current playback, whatever
       the verb (arrête, stop, coupe, suspends, mets en pause all mean stop) — never call play for
-      these. Read "say" back to the user. Player defaults to Radio.
+      these. "La Première" is a radio station, not a track: use LMS - Play anything for it.
+      Read "say" back to the user. Player defaults to Radio.
     mode: parallel
     fields:
       action:

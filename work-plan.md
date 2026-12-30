@@ -145,8 +145,9 @@ Add-on `homeassistant/custom_components/friendly_assist` (config: `packages/voic
       checked). Now answers at once and jumps in the background. Deployed 2026-12-30 17:32; first
       resume: 4.8 s in the tool, 7.4 s in all
 - [ ] « La Première » went to a YouTube search: it wasn't among the stations. Added 2026-12-30 as an LMS
-      favourite (`http://radios.rtbf.be/laprem1ere-128.mp3`), which `play` treats as a station; to
-      voice-test. Known limit: « La Première symphonie de… » would match the station
+      favourite (`http://radios.rtbf.be/laprem1ere-128.mp3`), which `play` treats as a station.
+      Voice test: plays, but only on the third try (the AI chose « previous », then « resume »). Name
+      explained in the tool descriptions; to deploy and re-test. Known limit: « La Première symphonie de… » would match the station
 - [x] Natural reading of times (« 16 h 48 » heard as « 16 heures 48 »), degrees and « n° »
       (`spoken.py`, `voice.py`): in use since 2026-12-30 17:06; a
       temperature given by Gemini confirmed by ear
