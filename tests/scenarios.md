@@ -120,7 +120,7 @@ Design: `docs/history-design.md`. Implemented and deployed; ❌ rows below only 
 
 ## Public transport
 
-Design: `docs/transport-design.md` (built, not yet deployed; ❌ until voice-tested). The repo is public: Flagey and tram 81
+Design: `docs/transport-design.md` (deployed, private settings still missing on the Pi; ❌ until voice-tested). The repo is public: Flagey and tram 81
 stand in for the household's real stop and lines. Times are examples.
 
 | Utterance | Expected answer | Status |

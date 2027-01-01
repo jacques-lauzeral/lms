@@ -1,7 +1,7 @@
 # Public transport by voice — design
 
-Status: **approved 2026-12-30**. Built and tried on real STIB data (2026-12-30); not yet
-deployed, exposed to Assist, checked with Gemini or voice-tested.
+Status: **approved 2026-12-30**. Built and deployed 2026-12-30. Still to do: private settings
+on the Pi, exposing to Assist, phrasing check with Gemini, voice tests.
 
 Spec: the "Public transport" section of `tests/scenarios.md`.
 
